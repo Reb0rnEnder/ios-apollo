@@ -1,0 +1,38 @@
+diff --git a/bsd/kern/sweet_amfi.c b/bsd/kern/sweet_amfi.c
+--- a/bsd/kern/sweet_amfi.c
++++ b/bsd/kern/sweet_amfi.c
+@@ -399,8 +399,34 @@
+ 	return a[2] != 0 ? copyout(&handle, (user_addr_t)a[2], sizeof(handle)) : 0;
+ }
+ 
++static int sweet_sandbox_syscall_op(struct proc *p, int call, user_addr_t arg);
++
++/*
++ * iPadOS 17 (xnu-10063 only): every call logged, process, op and result, the first 400 (which process asks
++ * which op: backboardd's and lsd's system container lookups come back nil). Op 4 also gets its pid.
++ */
++static uint32_t sweet_sandbox_logged;
++
+ static int
+ sweet_sandbox_syscall(struct proc *p, int call, user_addr_t arg)
++{
++	int error = sweet_sandbox_syscall_op(p, call, arg);
++	if (sweet_sandbox_logged < 400) {
++		sweet_sandbox_logged++;
++		char name[32];
++		uint64_t a0 = 0;
++		proc_name(proc_pid(p), name, sizeof(name));
++		if (call == 4) {
++			(void)copyin(arg, &a0, sizeof(a0));
++		}
++		printf("SWEET Sandbox call: %s[%d] op %d -> %d%s%llu\n", name, proc_pid(p), call, error,
++		    call == 4 ? " pid " : "", call == 4 ? a0 : 0ULL);
++	}
++	return error;
++}
++
++static int
++sweet_sandbox_syscall_op(struct proc *p, int call, user_addr_t arg)
+ {
+ 	if (call >= 0 && call < 64 && !(sweet_sandbox_seen & (1ULL << call))) {
+ 		sweet_sandbox_seen |= 1ULL << call;
