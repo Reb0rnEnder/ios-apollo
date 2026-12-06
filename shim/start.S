@@ -126,3 +126,31 @@ exc_common:
 	add	sp, sp, #(30 * 8)
 	ldp	x29, x30, [sp], #16
 	eret
+
+/*
+ * Android chainload (menu.c): copied to spare memory and run from there, since
+ * the kernel goes where this image is. x0 = destination, x1 = source,
+ * x2 = length (a multiple of 8), x3 = FDT. MMU and D-cache stay off; enters
+ * the kernel as the arm64 boot protocol asks: x0 = FDT, x1-x3 = 0.
+ * Position independent and uses no stack.
+ */
+	.balign	8
+	.globl chain_tramp, chain_tramp_end
+chain_tramp:
+	mov	x5, x0
+1:	cbz	x2, 2f
+	ldr	x4, [x1], #8
+	str	x4, [x0], #8
+	sub	x2, x2, #8
+	b	1b
+2:	dsb	sy
+	ic	iallu
+	dsb	sy
+	isb
+	mov	x0, x3
+	mov	x1, xzr
+	mov	x2, xzr
+	mov	x3, xzr
+	br	x5
+	.balign	8
+chain_tramp_end:

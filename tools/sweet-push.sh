@@ -51,8 +51,8 @@ if [ ${#files[@]} -eq 0 ]; then
 fi
 command -v adb >/dev/null || die "adb is not installed"
 adb get-state 2>/dev/null | grep -q recovery || die "the phone is not in recovery: fastboot boot recovery/recovery.img, adb wait-for-recovery, run again"
-dev=$(adb shell 'for d in /dev/block/by-name/userdata /dev/block/bootdevice/by-name/userdata; do [ -e $d ] && readlink -f $d && break; done' | tr -d '\r')
-[ -n "$dev" ] || die "no userdata block device on the phone"
+dev=$(adb shell 'for d in /dev/block/by-name/iosroot /dev/block/by-name/userdata /dev/block/bootdevice/by-name/userdata; do [ -e $d ] && readlink -f $d && break; done' | tr -d '\r')
+[ -n "$dev" ] || die "no iosroot/userdata block device on the phone"
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

@@ -1,0 +1,35 @@
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -598,7 +598,10 @@
+ 	DTEntry node;
+ 	uintptr_t const *reg = NULL;
+ 	unsigned int size = 0;
+-	char want[64] = "userdata";
++	/* (xnu 0187) dual boot: the root is the GPT partition "iosroot" when it exists, else "userdata" (the
++	 * single-OS layout); boot-arg ufsroot=NAME picks one and has no fallback */
++	char want[64] = "iosroot";
++	bool named = false;
+ 	int error;
+ 
+ 	if (SecureDTLookupEntry(NULL, "/sweet-ufs", &node) != kSuccess ||
+@@ -607,7 +610,7 @@
+ 		printf("SWEET UFS: no /sweet-ufs node in the device tree\n");
+ 		return ENXIO;
+ 	}
+-	PE_parse_boot_argn("ufsroot", want, sizeof(want));
++	named = PE_parse_boot_argn("ufsroot", want, sizeof(want));
+ 	uint32_t rw = 0;
+ 	PE_parse_boot_argn("ufsrw", &rw, sizeof(rw));
+ 	uint32_t cache = 0, wait = 0;
+@@ -640,6 +643,11 @@
+ 	}
+ 	if (!error) {
+ 		error = ufs_find_partition(want);
++		if (error == ENOENT && !named) {
++			printf("SWEET UFS: no \"%s\" partition: the root is \"userdata\"\n", want);
++			strlcpy(want, "userdata", sizeof(want));
++			error = ufs_find_partition(want);
++		}
+ 	}
+ 	lck_mtx_unlock(&sweet_ufs_lock);
+ 	if (error) {

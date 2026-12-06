@@ -9,7 +9,9 @@
 #include <stdint.h>
 #include "console.h"
 #include "mmu.h"
+#include "fdt.h"
 #include "loader.h"
+#include "menu.h"
 #include "ufs.h"
 
 /* apollo (SM8250) values from live.dts / iomem */
@@ -374,6 +376,13 @@ static uint32_t to_us(uint64_t ticks)
 void shim_main(uint64_t dtb)
 {
 	struct mmu_info mi;
+
+	/* A dual-boot container in the ramdisk (tools/mkdualboot.py): the boot menu. */
+	uint64_t rd_lo;
+	if (fdt_chosen_u64(dtb, "linux,initrd-start", &rd_lo) && !(rd_lo & 7) && menu_is_container(rd_lo)) {
+		stage = "menu";
+		menu_main(dtb, rd_lo);
+	}
 
 	/* An xnu payload in the ramdisk means: boot it (MMU stays off). */
 	stage = "loader";

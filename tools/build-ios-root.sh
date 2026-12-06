@@ -176,13 +176,19 @@ ls -l "$simg"
 step 5 "ready to flash it to the phone's userdata (the iOS root; ~7 minutes)"
 printf 'Put the phone in fastboot mode (volume down + power), then type yes to flash: '
 read -r answer
-[ "$answer" = yes ] || die "nothing was written to the phone. To flash later: fastboot flash -S 512M userdata $simg"
+[ "$answer" = yes ] || die "nothing was written to the phone. To flash later: fastboot flash -S 512M userdata $simg (iosroot with dual boot)"
 if ! fastboot devices | grep -q fastboot; then
 	adb reboot bootloader 2>/dev/null || true
 	printf 'waiting for the phone in fastboot mode...\n'
 	until fastboot devices | grep -q fastboot; do sleep 2; done
 fi
-fastboot flash -S 512M userdata "$simg"
+# With dual boot (tools/dualboot-install.sh) the iOS root has its own partition; userdata is Android's.
+target=userdata
+if fastboot getvar partition-size:iosroot 2>&1 | grep -q '^partition-size:iosroot: 0x'; then
+	target=iosroot
+fi
+printf 'flashing the iOS root to %s\n' "$target"
+fastboot flash -S 512M "$target" "$simg"
 
 printf '\n== whole %s   done: a fresh iOS root is on the phone\n' "$(bar 100 100 30)"
 printf 'After a big flash the phone'"'"'s fastboot often hangs on the next "fastboot boot" ("Sending"):\n'

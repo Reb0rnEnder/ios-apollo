@@ -76,6 +76,24 @@ static int magic_ok(const char *m)
 
 typedef void (*xnu_entry_t)(uint64_t boot_args_pa);
 
+int loader_is_payload(uintptr_t at)
+{
+	return magic_ok(((const struct payload *)at)->magic);
+}
+
+/* Bytes the payload at `at` spans (header, segments, ADT), 0 if its header is not sane. */
+uint64_t loader_payload_size(uintptr_t at)
+{
+	const struct payload *p = (const struct payload *)at;
+	if (!magic_ok(p->magic) || p->version != 1 || p->nsegs > 64)
+		return 0;
+	uint64_t end = p->adt_off + p->adt_size;
+	for (uint32_t i = 0; i < p->nsegs; i++)
+		if (p->segs[i].file_off + p->segs[i].file_size > end)
+			end = p->segs[i].file_off + p->segs[i].file_size;
+	return end;
+}
+
 const char *loader_boot(uintptr_t dtb)
 {
 	uint64_t rd_start, rd_end;
@@ -84,7 +102,11 @@ const char *loader_boot(uintptr_t dtb)
 	    !fdt_chosen_u64(dtb, "linux,initrd-end", &rd_end))
 		return "no initrd in /chosen";
 	con_hex2("INITRD", "lo=", rd_start, "hi=", rd_end);
+	return loader_boot_at(rd_start, rd_end);
+}
 
+const char *loader_boot_at(uintptr_t rd_start, uintptr_t rd_end)
+{
 	const struct payload *p = (const struct payload *)rd_start;
 	if (!magic_ok(p->magic))
 		return "no SWEETXNU payload";

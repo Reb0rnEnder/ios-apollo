@@ -36,7 +36,8 @@ static uintptr_t skip_str(uintptr_t p)
 	return p + 1;
 }
 
-int fdt_chosen_u64(uintptr_t fdt, const char *prop, uint64_t *out)
+/* The value of a /chosen property: address and length, or 0. */
+static uintptr_t chosen_prop(uintptr_t fdt, const char *prop, uint32_t *len_out)
 {
 	if (!fdt || be32(fdt) != FDT_MAGIC)
 		return 0;
@@ -64,13 +65,8 @@ int fdt_chosen_u64(uintptr_t fdt, const char *prop, uint64_t *out)
 			uint32_t len = be32(p), nameoff = be32(p + 4);
 			uintptr_t val = p + 8;
 			if (in_chosen && streq((const char *)(strings + nameoff), prop)) {
-				if (len == 4)
-					*out = be32(val);
-				else if (len == 8)
-					*out = (uint64_t)be32(val) << 32 | be32(val + 4);
-				else
-					return 0;
-				return 1;
+				*len_out = len;
+				return val;
 			}
 			p = align4(val + len);
 			break;
@@ -81,4 +77,59 @@ int fdt_chosen_u64(uintptr_t fdt, const char *prop, uint64_t *out)
 			return 0;
 		}
 	}
+}
+
+int fdt_chosen_u64(uintptr_t fdt, const char *prop, uint64_t *out)
+{
+	uint32_t len;
+	uintptr_t val = chosen_prop(fdt, prop, &len);
+	if (!val)
+		return 0;
+	if (len == 4)
+		*out = be32(val);
+	else if (len == 8)
+		*out = (uint64_t)be32(val) << 32 | be32(val + 4);
+	else
+		return 0;
+	return 1;
+}
+
+int fdt_chosen_set_u64(uintptr_t fdt, const char *prop, uint64_t v)
+{
+	uint32_t len;
+	uintptr_t val = chosen_prop(fdt, prop, &len);
+	if (!val)
+		return 0;
+	if (len == 4) {
+		if (v >> 32)
+			return 0;
+		*(volatile uint32_t *)val = __builtin_bswap32((uint32_t)v);
+	} else if (len == 8) {
+		*(volatile uint32_t *)val = __builtin_bswap32((uint32_t)(v >> 32));
+		*(volatile uint32_t *)(val + 4) = __builtin_bswap32((uint32_t)v);
+	} else {
+		return 0;
+	}
+	return 1;
+}
+
+int fdt_chosen_contains(uintptr_t fdt, const char *prop, const char *needle)
+{
+	uint32_t len;
+	uintptr_t val = chosen_prop(fdt, prop, &len);
+	if (!val)
+		return 0;
+	for (uint32_t i = 0; i < len; i++) {
+		uint32_t j = 0;
+		while (needle[j] && i + j < len && *(volatile const char *)(val + i + j) == needle[j])
+			j++;
+		if (!needle[j])
+			return 1;
+	}
+	return 0;
+}
+
+uint32_t fdt_size(uintptr_t fdt)
+{
+	return fdt && be32(fdt) == FDT_MAGIC ? be32(fdt + 4) : 0;
 }

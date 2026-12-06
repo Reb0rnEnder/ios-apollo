@@ -192,24 +192,21 @@ static void list_partitions(uint32_t entry_lba, uint32_t nent)
 	}
 }
 
-void test_ufs(void)
+/* The host as ABL left it, our transfer list in place of its own. 0 = ready, else why not. */
+static const char *take_over(int verbose)
 {
-	con_str("UFS", "milestone 5 probe (read-only)");
 	uint32_t cap = ufs_rd(REG_CAP), hcs = ufs_rd(REG_HCS), hce = ufs_rd(REG_HCE);
-	con_hex2("UFS", "ver=", ufs_rd(REG_VER), "cap=", cap);
-	con_hex2("UFS", "hce=", hce, "hcs=", hcs);
-	con_hex2("UFS", "is=", ufs_rd(REG_IS), "rsr=", ufs_rd(REG_UTRLRSR));
-	con_hex2("UFS", "utrlba=", ufs_rd(REG_UTRLBA), "hi=", ufs_rd(REG_UTRLBAU));
-	con_hex2("UFS", "dbr=", ufs_rd(REG_UTRLDBR), "nutrs=", (cap & 0x1f) + 1);
-
-	if (!(hce & 1) || !(hcs & HCS_DP) || !(hcs & HCS_UTRLRDY)) {
-		con_str("UFS", "host not enabled/ready: stop");
-		return;
+	if (verbose) {
+		con_hex2("UFS", "ver=", ufs_rd(REG_VER), "cap=", cap);
+		con_hex2("UFS", "hce=", hce, "hcs=", hcs);
+		con_hex2("UFS", "is=", ufs_rd(REG_IS), "rsr=", ufs_rd(REG_UTRLRSR));
+		con_hex2("UFS", "utrlba=", ufs_rd(REG_UTRLBA), "hi=", ufs_rd(REG_UTRLBAU));
+		con_hex2("UFS", "dbr=", ufs_rd(REG_UTRLDBR), "nutrs=", (cap & 0x1f) + 1);
 	}
-	if (ufs_rd(REG_UTRLDBR)) {
-		con_str("UFS", "requests outstanding: stop");
-		return;
-	}
+	if (!(hce & 1) || !(hcs & HCS_DP) || !(hcs & HCS_UTRLRDY))
+		return "host not enabled/ready: stop";
+	if (ufs_rd(REG_UTRLDBR))
+		return "requests outstanding: stop";
 
 	/* Take over the transfer request list: stop, point at ours, run. */
 	ufs_wr(REG_UTRLRSR, 0);
@@ -217,14 +214,84 @@ void test_ufs(void)
 	ufs_wr(REG_UTRLBA, (uint32_t)list);
 	ufs_wr(REG_UTRLBAU, (uint32_t)(list >> 32));
 	ufs_wr(REG_UTRLRSR, 1);
-	con_hex2("UFS", "ours=", (uint32_t)list, "rsr=", ufs_rd(REG_UTRLRSR));
+	if (verbose)
+		con_hex2("UFS", "ours=", (uint32_t)list, "rsr=", ufs_rd(REG_UTRLRSR));
 	/*
 	 * Never ring a doorbell unless the host really uses our list: otherwise
 	 * it would execute whatever ABL left in its own slot 0 (maybe a write).
 	 */
 	if (ufs_rd(REG_UTRLBA) != (uint32_t)list || ufs_rd(REG_UTRLBAU) != (uint32_t)(list >> 32) ||
-	    !(ufs_rd(REG_UTRLRSR) & 1)) {
-		con_str("UFS", "list base not taken: stop");
+	    !(ufs_rd(REG_UTRLRSR) & 1))
+		return "list base not taken: stop";
+	return 0;
+}
+
+static int ufs_ready;
+
+const char *ufs_open(void)
+{
+	if (ufs_ready)
+		return 0;
+	const char *why = take_over(0);
+	if (why)
+		return why;
+	static const uint8_t tur[6] = { 0x00 };
+	uint32_t ocs, st, rc = 1;
+	/* A first command may report a unit attention; retry a few times. */
+	for (int i = 0; i < 3 && rc; i++)
+		rc = scsi(0, tur, sizeof(tur), 0, 0, &ocs, &st);
+	if (rc)
+		return "TEST UNIT READY failed";
+	ufs_ready = 1;
+	return 0;
+}
+
+int ufs_find(const char *want, uint32_t *first, uint32_t *nblocks)
+{
+	static uint8_t ents[128 * 128] __attribute__((aligned(4096)));
+	if (read_blocks(1, 1, data) || data[0] != 'E' || data[1] != 'F' || data[2] != 'I')
+		return 0;
+	uint32_t nent = data[80] | data[81] << 8 | data[82] << 16, esz = data[84] | data[85] << 8;
+	uint32_t elba = data[72] | data[73] << 8;
+	if (esz != 128 || nent > 128 || read_blocks(elba, (nent * 128 + BLOCK - 1) / BLOCK, ents))
+		return 0;
+	for (uint32_t i = 0; i < nent; i++) {
+		const uint8_t *e = ents + i * 128;
+		int c = 0;
+		while (c < 36 && want[c] && e[56 + 2 * c] == (uint8_t)want[c] && !e[57 + 2 * c])
+			c++;
+		if (want[c] || (c < 36 && e[56 + 2 * c]))
+			continue;
+		uint64_t lo = le64(e + 32), hi = le64(e + 40);
+		if (!lo || hi < lo || hi >> 32)
+			return 0;
+		*first = (uint32_t)lo;
+		*nblocks = (uint32_t)(hi - lo + 1);
+		return 1;
+	}
+	return 0;
+}
+
+int ufs_read(uint32_t lba, uint32_t count, void *buf)
+{
+	uint8_t *p = buf;
+	while (count) {
+		uint32_t n = count > 64 ? 64 : count;	/* one PRDT entry: at most 256 KiB */
+		if (read_blocks(lba, n, p))
+			return 0;
+		lba += n;
+		count -= n;
+		p += n * BLOCK;
+	}
+	return 1;
+}
+
+void test_ufs(void)
+{
+	con_str("UFS", "milestone 5 probe (read-only)");
+	const char *why = take_over(1);
+	if (why) {
+		con_str("UFS", why);
 		return;
 	}
 
