@@ -1,0 +1,94 @@
+diff --git a/osfmk/ipc/ipc_port.c b/osfmk/ipc/ipc_port.c
+--- a/osfmk/ipc/ipc_port.c
++++ b/osfmk/ipc/ipc_port.c
+@@ -1090,12 +1090,34 @@
+  *		Afterwards, the port is unlocked and dead.
+  */
+ 
++/*
++ * (xnu 1006, 10063 only) iPadOS 17: XPC clients get a dead-name notification for service ports right
++ * after connecting (libxpc "Re-initialization successful ... XPC_ERROR_CONNECTION_INTERRUPTED", for
++ * cfprefsd, runningboard, usermanagerd...). Every destroyed service port is logged, the first 800:
++ * service name, the process destroying it, whether its receive right goes back (port-destroyed
++ * notification, e.g. to launchd) and the unslid caller.
++ */
++extern char *proc_best_name(struct proc *p);
++extern void *get_bsdtask_info(task_t);
++extern int task_pid(task_t);
++static uint32_t sweet_spd_logged;
++
+ void
+ ipc_port_destroy(ipc_port_t port)
+ {
+ 	bool special_reply = port->ip_specialreply;
+ 	bool service_port  = port->ip_service_port;
+ 	bool reap_msgs;
++	char sweet_spd_name[64];
++	bool sweet_spd = false;
++
++	if (service_port && !ip_is_kolabeled(port) && port->ip_splabel != NULL && sweet_spd_logged < 800) {
++		ipc_service_port_label_t sweet_l = (ipc_service_port_label_t)port->ip_splabel;
++
++		strlcpy(sweet_spd_name, sweet_l->ispl_service_name ? sweet_l->ispl_service_name : "?",
++		    sizeof(sweet_spd_name));
++		sweet_spd = true;
++	}
+ 
+ 	ipc_port_t pdrequest = IP_NULL;
+ 	struct task_watchport_elem *twe = NULL;
+@@ -1126,6 +1148,7 @@
+ 	} else if (port->ip_tempowner) {
+ 		panic("ipc_port_destroy: invalid state");
+ 	}
++	bool sweet_spd_pd = pdrequest != IP_NULL;
+ 
+ #if IMPORTANCE_INHERITANCE
+ 	/* determine how many assertions to drop and from whom */
+@@ -1232,6 +1255,17 @@
+ 	}
+ 
+ 	waitq_link_free_list(WQT_PORT_SET, &free_l);
++
++	if (sweet_spd) {
++		void *sweet_p = get_bsdtask_info(current_task());
++
++		sweet_spd_logged++;
++		printf("SPD %s: destroyed by %s[%d], %s, caller 0x%lx/0x%lx\n", sweet_spd_name,
++		    sweet_p ? proc_best_name(sweet_p) : "kernel", task_pid(current_task()),
++		    sweet_spd_pd ? "receive right returned (port-destroyed notification)" : "DEAD (no port-destroyed request)",
++		    (unsigned long)VM_KERNEL_UNSLIDE(__builtin_return_address(0)),
++		    (unsigned long)VM_KERNEL_UNSLIDE(__builtin_return_address(1)));
++	}
+ 
+ #if IMPORTANCE_INHERITANCE
+ 	if (release_imp_task != IIT_NULL) {
+diff --git a/osfmk/ipc/mach_msg.c b/osfmk/ipc/mach_msg.c
+--- a/osfmk/ipc/mach_msg.c
++++ b/osfmk/ipc/mach_msg.c
+@@ -1054,6 +1054,26 @@
+ 	}
+ 
+ end:
++	/*
++	 * (xnu 1006) a failed send (not a timeout) by a sweetsc process: error, options, ports, id;
++	 * the first 1500
++	 */
++	if (__improbable((option64 & MACH64_SEND_MSG) && (mr & 0xffffc000) == 0x10000000 &&
++	    mr != MACH_SEND_TIMED_OUT && mr != MACH_SEND_INTERRUPTED)) {
++		extern bool sweet_sc_match_name(const char *name);
++		extern char *proc_best_name(struct proc *p);
++		extern void *get_bsdtask_info(task_t);
++		static uint32_t sweet_msf_logged;
++		void *sweet_p = get_bsdtask_info(current_task());
++
++		if (sweet_p != NULL && sweet_msf_logged < 1500 && sweet_sc_match_name(proc_best_name(sweet_p))) {
++			sweet_msf_logged++;
++			printf("MSF %s[%d] send 0x%x opt 0x%llx bits 0x%x remote 0x%x local 0x%x voucher 0x%x id %d\n",
++			    proc_best_name(sweet_p), task_pid(current_task()), mr, (unsigned long long)option64,
++			    (mach_msg_bits_t)mb_ss, (mach_port_name_t)mr_lp, (mach_port_name_t)(mr_lp >> 32),
++			    (mach_port_name_t)mv_id, (mach_msg_id_t)(mv_id >> 32));
++		}
++	}
+ 	/* unblock call is idempotent */
+ 	ipc_port_thread_group_unblocked();
+ 	return mr;
