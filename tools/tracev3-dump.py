@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Print os_log messages from iOS tracev3 files, format strings taken from the dyld shared cache.
 
-  tools/tracev3-dump.py DSC TRACEV3... [--grep REGEX] [--lib REGEX] [--exe BINARY]...
+  tools/tracev3-dump.py DSC TRACEV3... [--grep REGEX] [--lib REGEX] [--exe BINARY]... [--proc]
 
 DSC is the device's dyld_shared_cache_arm64 (its .01, .02... subcaches beside it). iOS keeps no
 uuidtext, so messages from shared-cache code are formatted with the cache's own strings; messages
 whose format string lives in a program (main executable) are printed as "<exe+0xOFF>" with their
 arguments, unless --exe names that program (thin arm64 Mach-O, e.g. copied from the root): a process
 is matched to the --exe binary in which most of its offsets land on format-like C strings, and is then
-labelled with its name. Prints: level, library or program, message. --grep keeps lines matching REGEX, --lib keeps messages
+labelled with its name. --proc prefixes the firehose process id. Prints: level, library or program, message. --grep keeps lines matching REGEX, --lib keeps messages
 from libraries matching REGEX. Get the files with tools/hfs-pull.py OUT /private/var/db/diagnostics.
 
 Layout after mandiant/macos-UnifiedLogs (Apache-2.0): chunk headers, LZ4 chunksets, firehose
@@ -270,6 +270,9 @@ def messages(paths):
 def main():
     args = sys.argv[1:]
     grep = lib = None
+    show_proc = '--proc' in args
+    if show_proc:
+        args.remove('--proc')
     exes = {}
     while '--exe' in args:
         i = args.index('--exe')
@@ -315,6 +318,8 @@ def main():
         if lib and not lib.search(where):
             continue
         line = f'{LEVELS.get(ltype, ltype)} {where}: {render(fmt, its)}'
+        if show_proc:
+            line = f'[{proc:#x}] ' + line
         if grep and not grep.search(line):
             continue
         print(line)
