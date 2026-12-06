@@ -17,7 +17,8 @@
 # formatted (its old contents were the iOS root, which Android cannot use). Bootloaders, recovery,
 # modem, persist and the other LUNs are never written. Undo: tools/dualboot-uninstall.sh.
 #
-# Env: IOSROOT_GIB (20), MENU_DEFAULT (android|ios), MENU_TIMEOUT (5 s; 0 = wait for a key).
+# Env: IOSROOT_GIB (20), MENU_DEFAULT (android|ios), MENU_TIMEOUT (5 s; 0 = wait for a key),
+#      MENU_VERBOSE=1 (Android entry shows its addresses and waits for power; `test` sets it).
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -265,7 +266,7 @@ build_image() {
 	rm -rf "$tmp/shim/out"
 	(cd "$tmp/shim" && ./build.sh >/dev/null)
 	python3 "$here/tools/mkdualboot.py" "$bk/stock-boot.img" "$tmp/shim/out/Image" "$bk/dualboot.img" \
-		--default "$MENU_DEFAULT" --timeout "$MENU_TIMEOUT"
+		--default "$MENU_DEFAULT" --timeout "$MENU_TIMEOUT" ${MENU_VERBOSE:+--verbose}
 	rm -rf "$tmp"
 }
 
@@ -334,8 +335,10 @@ plan)
 storage) storage ;;
 image) build_image ;;
 test)
+	MENU_VERBOSE=${MENU_VERBOSE-1}
 	build_image
-	fastboot getvar partition-size:iosroot 2>&1 | grep -q '^partition-size:iosroot: 0x' ||
+	v=$(fastboot getvar partition-size:iosroot 2>&1 || true)
+	grep -q '^partition-size:iosroot: *0x' <<<"$v" ||
 		die "no iosroot partition (or the phone is not in fastboot): run the storage step first, Android must not see the iOS root in userdata"
 	echo "Boots it once (nothing flashed)."
 	ask "fastboot boot $bk/dualboot.img (phone in fastboot mode)"

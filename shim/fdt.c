@@ -133,3 +133,49 @@ uint32_t fdt_size(uintptr_t fdt)
 {
 	return fdt && be32(fdt) == FDT_MAGIC ? be32(fdt + 4) : 0;
 }
+
+static void put_be32(uintptr_t a, uint32_t v)
+{
+	*(volatile uint32_t *)a = __builtin_bswap32(v);
+}
+
+static void copy_bytes(uintptr_t dst, uintptr_t src, uint32_t n)
+{
+	for (uint32_t i = 0; i < n; i++)
+		*(volatile uint8_t *)(dst + i) = *(volatile const uint8_t *)(src + i);
+}
+
+uint32_t fdt_copy_with_reserve(uintptr_t src, uintptr_t dst, uint64_t base, uint64_t size, uint32_t room)
+{
+	if (be32(src) != FDT_MAGIC || be32(src + 20) < 17)
+		return 0;
+	uint32_t rsv = be32(src + 16), st = be32(src + 8), st_size = be32(src + 36);
+	uint32_t str = be32(src + 12), str_size = be32(src + 32);
+	/* the old reserve map, up to its (0, 0) terminator */
+	uint32_t n = 0;
+	while (n < 64 && (be32(src + rsv + 16 * n) | be32(src + rsv + 16 * n + 4) |
+			  be32(src + rsv + 16 * n + 8) | be32(src + rsv + 16 * n + 12)))
+		n++;
+	if (n == 64)
+		return 0;
+	uint32_t new_rsv = 40, new_st = new_rsv + 16 * (n + 2);
+	uint32_t new_str = new_st + st_size, total = new_str + str_size;
+	if (total > room)
+		return 0;
+	copy_bytes(dst, src, 40);
+	copy_bytes(dst + new_rsv, src + rsv, 16 * n);
+	uintptr_t e = dst + new_rsv + 16 * n;
+	put_be32(e, (uint32_t)(base >> 32));
+	put_be32(e + 4, (uint32_t)base);
+	put_be32(e + 8, (uint32_t)(size >> 32));
+	put_be32(e + 12, (uint32_t)size);
+	for (int i = 16; i < 32; i += 4)
+		put_be32(e + i, 0);
+	copy_bytes(dst + new_st, src + st, st_size);
+	copy_bytes(dst + new_str, src + str, str_size);
+	put_be32(dst + 4, total);
+	put_be32(dst + 8, new_st);
+	put_be32(dst + 12, new_str);
+	put_be32(dst + 16, new_rsv);
+	return total;
+}

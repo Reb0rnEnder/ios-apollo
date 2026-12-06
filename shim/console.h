@@ -26,3 +26,8 @@ void con_hex2(const char *label, const char *a, uint32_t va, const char *b, uint
 /* menu drawing: a full-width band at text row r (bg colour), text from column col */
 void con_bar(int r, int col, const char *s, uint32_t fg, uint32_t bg);
 int con_cols(void);
+extern uint32_t con_label;	/* label colour, YELLOW unless changed */
+/* centred text at pixel line y, scaled (drawn over the background) */
+void con_big(int y, const char *s, int scale, uint32_t fg);
+/* the next con_str/con_hex line goes to text row r */
+void con_row(int r);

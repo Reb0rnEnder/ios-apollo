@@ -37,17 +37,41 @@ struct dualboot {
 
 /* Spare low memory (System RAM to Linux, not used by ABL's images or xnu's 4 GiB high bank). */
 #define TRAMP_PA	0xc0000000UL	/* the copy-and-jump code */
-#define FDT_SPARE_PA	0xc0200000UL	/* the FDT, if the kernel would land on it */
+#define FDT_SPARE_PA	0xc4000000UL	/* the FDT, if the kernel would land on it */
+/*
+ * Where Android's kernel goes: base + its text_offset. Not ABL's own place (this image's 2 MiB base,
+ * 0xa0000000): with the shim loaded, writes to 0xa2300000-0xa23fffff freeze the CPU without an
+ * exception (probed 2026-12-06; something above EL1 guards that MiB in this boot). The Image header's
+ * flags bit 3 lets the kernel sit at any 2 MiB-aligned base.
+ */
+#define KERNEL_BASE_PA	0xc0000000UL
+/* Kept from Linux (FDT /memreserve/): ABL's usual kernel area, which holds the guarded MiB. Boot
+ * 2026-12-06 with the kernel at 0xc0080000 and this area free panicked at 34 s (RPMh/AOP timeouts),
+ * guessed to be Linux writing into the guarded MiB. */
+#define GUARDED_PA	0xa0000000UL
+#define GUARDED_SIZE	0x4000000UL
 #define PAYLOAD_PA	0xc1000000UL	/* an xnu payload read from UFS */
 #define PAYLOAD_MAX	0x20000000UL	/* 512 MiB, below the 0xea000000 pools */
 
 #define PSCI_SYSTEM_OFF		0x84000008UL
 #define PSCI_SYSTEM_RESET	0x84000009UL
 
-enum { E_ANDROID, E_IOS, E_REBOOT, E_OFF, E_COUNT };
+enum { E_ANDROID, E_IOS, E_RECOVERY, E_FASTBOOT, E_REBOOT, E_OFF, E_COUNT };
+
+/* Reboot reasons, as the kernel's msm-poweroff leaves them for ABL: the PMIC PON soft-reset spare
+ * register (reason 1 recovery, 2 bootloader; bits 7:1, or 7:2 on PON subtypes 1-3) and IMEM. */
+#define PON_PPID		0x008
+#define PON_SUBTYPE		0x05
+#define PON_SOFT_RB_SPARE	0x8f
+#define IMEM_RESTART_REASON	0x146bf65cUL
+#define STRIP_LINE		1700	/* the copy-and-jump code's progress strip (start.S) */
 
 extern char _head[], chain_tramp[], chain_tramp_end[];
-typedef void (*tramp_t)(uint64_t dst, uint64_t src, uint64_t len, uint64_t fdt);
+typedef void (*tramp_t)(uint64_t dst, uint64_t src, uint64_t len, uint64_t fdt, uint64_t fb);
+
+#define FLAG_VERBOSE	1	/* Android: show the addresses and wait for power before the jump */
+
+static int keys_ok;
 
 static uint64_t ticks(void)
 {
@@ -82,20 +106,66 @@ static int overlap(uint64_t a, uint64_t alen, uint64_t b, uint64_t blen)
 	return a < b + blen && b < a + alen;
 }
 
-static void copy64(uint64_t dst, uint64_t src, uint64_t n)
-{
-	volatile uint64_t *d = (volatile uint64_t *)dst;
-	volatile const uint64_t *s = (volatile const uint64_t *)src;
-	for (uint64_t i = 0; i < (n + 7) / 8; i++)
-		d[i] = s[i];
-}
-
 static uint64_t rd64(uint64_t a)
 {
 	return *(volatile uint64_t *)a;
 }
 
 /* ---- Android ---- */
+
+/* Verbose: go on after 2 s (1), or back to the menu (0) when a volume key is pressed meanwhile. */
+static int confirm(void)
+{
+	uint64_t end = ticks() + freq() * 2;
+	int prev = keys_ok ? keys_read() : 0;
+	while (ticks() < end) {
+		if (keys_ok) {
+			int now = keys_read(), pressed = now & ~prev;
+			prev = now;
+			if (pressed & (KEY_UP | KEY_DOWN))
+				return 0;
+		}
+		sleep_ms(20);
+	}
+	return 1;
+}
+
+#define ROW_PROBE	30
+
+static void hex_into(char *out, uint64_t v)
+{
+	static const char hex[] = "0123456789ABCDEF";
+	for (int i = 0; i < 9; i++)
+		out[i] = hex[(v >> (4 * (8 - i))) & 0xf];
+	out[9] = 0;
+}
+
+/* Touch [at, at+len) a MiB at a time (read, or write zeros), showing the MiB being touched. */
+static void probe(const char *what, uint64_t at, uint64_t len, int write)
+{
+	char line[40];
+	int n = 0;
+	while (what[n]) {
+		line[n] = what[n];
+		n++;
+	}
+	line[n++] = ' ';
+	uint64_t sum = 0;
+	for (uint64_t off = 0; off < len; off += 0x100000) {
+		hex_into(line + n, at + off);
+		con_bar(ROW_PROBE, 0, line, WHITE, BLACK);
+		uint64_t end = off + 0x100000 < len ? off + 0x100000 : len;
+		for (uint64_t a = at + off; a < at + end; a += 8) {
+			if (write)
+				*(volatile uint64_t *)a = 0;
+			else
+				sum += *(volatile uint64_t *)a;
+		}
+	}
+	(void)sum;
+	hex_into(line + n, at + len);
+	con_bar(ROW_PROBE, 0, line, GREY, BLACK);
+}
 
 static const char *boot_android(uintptr_t fdt, uintptr_t db_pa)
 {
@@ -110,37 +180,94 @@ static const char *boot_android(uintptr_t fdt, uintptr_t db_pa)
 		image_size = ksize;
 	if (image_size < ksize)
 		return "Android kernel: image_size too small";
-	uint64_t dst = ((uintptr_t)_head & ~0x1fffffUL) + text_offset;
+	if (!(rd64(k + 24) & 8))
+		return "Android kernel: must sit at ABL's base (flags)";
+	uint64_t dst = KERNEL_BASE_PA + text_offset;
 	uint64_t tramp_len = (uint64_t)(chain_tramp_end - chain_tramp);
+	/* The copy-and-jump code runs from the container's spare page (0x800 in, before the kernel at 0x2000):
+	 * memory ABL loaded for us. Spare RAM such as 0xc0000000 is not safe: boot 2026-12-06 froze there
+	 * mid-copy (guess: a device ABL left running, e.g. USB after fastboot boot, writes to it). */
+	uint64_t tramp_pa = db->kernel_off >= 0x800 + tramp_len ? db_pa + 0x800 : TRAMP_PA;
 
 	if (overlap(dst, image_size, k, ksize))
 		return "Android kernel: its place overlaps the container";
 	if (overlap(dst, image_size, r, rsize))
 		return "Android ramdisk: inside the kernel's place";
-	if (overlap(TRAMP_PA, 0x1000, dst, image_size) || overlap(TRAMP_PA, 0x1000, k, ksize))
+	if (overlap(tramp_pa, tramp_len, dst, image_size) || overlap(tramp_pa, tramp_len, k, ksize))
 		return "no room for the trampoline";
 
 	uint32_t fsize = fdt_size(fdt);
 	if (!fsize)
 		return "no FDT from ABL";
-	if (overlap(fdt, fsize, dst, image_size) || overlap(fdt, fsize, TRAMP_PA, 0x1000)) {
-		if (fsize > 0x200000 || overlap(FDT_SPARE_PA, fsize, k, ksize) ||
-		    overlap(FDT_SPARE_PA, fsize, r, rsize))
-			return "FDT in the kernel's place and cannot move";
-		copy64(FDT_SPARE_PA, fdt, fsize);
-		fdt = FDT_SPARE_PA;
-	}
+	/* A copy of ABL's FDT, with ABL's kernel area kept from Linux, in spare memory above the kernel. */
+	if (overlap(FDT_SPARE_PA, 0x200000, k, ksize) || overlap(FDT_SPARE_PA, 0x200000, r, rsize) ||
+	    overlap(FDT_SPARE_PA, 0x200000, dst, image_size) || overlap(FDT_SPARE_PA, 0x200000, fdt, fsize))
+		return "no room for the FDT copy";
+	uint64_t abl_fdt = fdt;
+	fsize = fdt_copy_with_reserve(fdt, FDT_SPARE_PA, GUARDED_PA, GUARDED_SIZE, 0x200000);
+	if (!fsize)
+		return "FDT: could not add the memory reservation";
+	fdt = FDT_SPARE_PA;
+	uint64_t old_lo = 0, old_hi = 0;
+	fdt_chosen_u64(fdt, "linux,initrd-start", &old_lo);
+	fdt_chosen_u64(fdt, "linux,initrd-end", &old_hi);
 	if (!fdt_chosen_set_u64(fdt, "linux,initrd-start", r) ||
 	    !fdt_chosen_set_u64(fdt, "linux,initrd-end", r + rsize))
 		return "FDT: no linux,initrd-start/end to update";
 
+	if (db->flags & FLAG_VERBOSE) {
+		uint64_t lo = 0, hi = 0;
+		fdt_chosen_u64(fdt, "linux,initrd-start", &lo);
+		fdt_chosen_u64(fdt, "linux,initrd-end", &hi);
+		con_clear(BLACK);
+		con_skip();
+		con_skip();
+		con_skip();
+		con_str("Android", "about to start Linux");
+		con_hex("shim at", (uintptr_t)_head);
+		con_hex("contain", db_pa);
+		con_hex("k src", k);
+		con_hex("k size", ksize);
+		con_hex("k dst", dst);
+		con_hex("txt off", text_offset);
+		con_hex("img size", image_size);
+		con_hex("rd lo", r);
+		con_hex("rd size", rsize);
+		con_hex("abl fdt", abl_fdt);
+		con_hex("fdt", fdt);
+		con_hex2("kept", "at=", GUARDED_PA, "MiB=", GUARDED_SIZE >> 20);
+		con_hex("fdt size", fsize);
+		con_hex("old rd", old_lo);
+		con_hex("old end", old_hi);
+		con_hex("new rd", lo);
+		con_hex("new end", hi);
+		con_hex("tramp", tramp_pa);
+		con_hex2("misc", "len=", (uint32_t)tramp_len, "chg=",
+			 fdt_chosen_contains(fdt, "bootargs", "androidboot.mode=charger"));
+		con_skip();
+		con_str("", "volume key within 2 s: back to the menu");
+		if (!confirm()) {
+			fdt_chosen_set_u64(fdt, "linux,initrd-start", old_lo);
+			fdt_chosen_set_u64(fdt, "linux,initrd-end", old_hi);
+			return "cancelled";
+		}
+		/* Read the source, then write the whole destination, a MiB at a time, the address on screen
+		 * (2026-12-06: a guarded MiB froze the CPU mid-copy without an exception). */
+		probe("READ", k, ksize, 0);
+		probe("WRITE", dst, image_size, 1);
+	}
+	/* The hand-over screen. The strip under it (start.S): bar blue = copying, green = starting,
+	 * red = the copy differs, magenta = a fault (with ESR/FAR/ELR as squares); squares = MiB copied
+	 * (yellow) and checked (cyan). */
 	con_clear(BLACK);
+	con_big(1000, "Android", 8, WHITE);
+	con_big(1180, "starting", 3, GREY);
 	/* The copy-and-jump code to spare memory, then off we go; this image is overwritten. */
-	volatile uint32_t *td = (volatile uint32_t *)TRAMP_PA;
+	volatile uint32_t *td = (volatile uint32_t *)tramp_pa;
 	for (uint64_t i = 0; i < tramp_len / 4; i++)
 		td[i] = ((const uint32_t *)chain_tramp)[i];
 	__asm__ volatile("dsb sy; ic iallu; dsb sy; isb" ::: "memory");
-	((tramp_t)TRAMP_PA)(dst, k, (ksize + 7) & ~7UL, fdt);
+	((tramp_t)tramp_pa)(dst, k, (ksize + 7) & ~7UL, fdt, FB_BASE + (uint64_t)STRIP_LINE * FB_STRIDE);
 	return "kernel returned";
 }
 
@@ -190,7 +317,7 @@ static const char *boot_ios(uintptr_t db_pa)
 #define ROW_STATUS	(ROW_HINT + 3)
 
 /* Characters, not pointers: the image has no relocation pass (shim/build.sh refuses ABS64). */
-static const char names[E_COUNT][12] = { "Android", "iOS", "Reboot", "Power off" };
+static const char names[E_COUNT][12] = { "Android", "iOS", "Recovery", "Fastboot", "Reboot", "Power off" };
 
 static const char *name(int entry)
 {
@@ -229,9 +356,29 @@ static void countdown(int entry, unsigned s)
 static void draw_all(int sel, const char *why_keys)
 {
 	con_clear(BLACK);
-	con_bar(ROW_TITLE, 0, "apollo dual boot", YELLOW, BLACK);
+	con_bar(ROW_TITLE, 0, "apollo dual boot", WHITE, BLACK);
 	draw_entries(sel);
 	con_bar(ROW_HINT, 0, why_keys ? why_keys : "Vol +/-: move   Power: select", GREY, BLACK);
+}
+
+/* Restart with a reason for ABL (recovery / fastboot), as `reboot recovery|bootloader` does. */
+static const char *reboot_to(uint8_t reason, uint32_t imem)
+{
+	uint8_t sub = 0, old = 0, back = 0;
+	if (!keys_ok)
+		return "PMIC not reachable: hold a key at power-on instead";
+	if (!pmic_read(PON_PPID, PON_SUBTYPE, &sub) || !pmic_read(PON_PPID, PON_SOFT_RB_SPARE, &old))
+		return "PON not readable: hold a key at power-on instead";
+	int shift = sub >= 1 && sub <= 3 ? 2 : 1;
+	uint8_t v = (uint8_t)((old & ((1u << shift) - 1)) | (reason << shift));
+	if (!pmic_write(PON_PPID, PON_SOFT_RB_SPARE, v))
+		return "PON spare not writable: hold a key at power-on instead";
+	if (!pmic_read(PON_PPID, PON_SOFT_RB_SPARE, &back) || back != v)
+		return "PON spare read back differs";
+	*(volatile uint32_t *)IMEM_RESTART_REASON = imem;
+	__asm__ volatile("dsb sy" ::: "memory");
+	psci(PSCI_SYSTEM_RESET);
+	return "reset refused";
 }
 
 static const char *run(int entry, uintptr_t fdt, uintptr_t db)
@@ -241,6 +388,10 @@ static const char *run(int entry, uintptr_t fdt, uintptr_t db)
 		return boot_android(fdt, db);
 	case E_IOS:
 		return boot_ios(db);
+	case E_RECOVERY:
+		return reboot_to(1, 0x77665502);
+	case E_FASTBOOT:
+		return reboot_to(2, 0x77665500);
 	case E_REBOOT:
 		psci(PSCI_SYSTEM_RESET);
 		return "reset refused";
@@ -263,7 +414,8 @@ void menu_main(uintptr_t fdt, uintptr_t db_pa)
 {
 	const struct dualboot *db = (const struct dualboot *)db_pa;
 	int sel = db->default_entry == 1 ? E_IOS : E_ANDROID;
-	int keys_ok = keys_init();
+	keys_ok = keys_init();
+	con_label = GREY;
 
 	/* Plugged in while off: ABL boots for the charging screen, which is Android's. */
 	if (fdt_chosen_contains(fdt, "bootargs", "androidboot.mode=charger")) {

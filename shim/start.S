@@ -128,22 +128,96 @@ exc_common:
 	eret
 
 /*
- * Android chainload (menu.c): copied to spare memory and run from there, since
- * the kernel goes where this image is. x0 = destination, x1 = source,
- * x2 = length (a multiple of 8), x3 = FDT. MMU and D-cache stay off; enters
- * the kernel as the arm64 boot protocol asks: x0 = FDT, x1-x3 = 0.
- * Position independent and uses no stack.
+ * Android chainload (menu.c): copied to spare memory (0x800 aligned) and run
+ * from there, since the kernel goes where this image is. x0 = destination,
+ * x1 = source, x2 = length (a multiple of 8), x3 = FDT, x4 = framebuffer
+ * (where to draw: the first line of a strip; 0 = draw nothing). In the strip:
+ *   a bar over its lines 0-7: blue = started, red = the copy differs from its
+ *     source (stops), green = copied and checked, jumping; magenta = an
+ *     exception (stops) with ESR / FAR / ELR as rows of squares at strip
+ *     lines 80 / 104 / 128 (MSB left, white = 1);
+ *   one yellow square per MiB copied (line 16), one cyan per MiB checked
+ *   (line 40).
+ * Its own exception vectors (the shim's are overwritten by the copy). MMU and
+ * D-cache stay off; enters the kernel as the arm64 boot protocol asks:
+ * x0 = FDT, x1-x3 = 0. Position independent, no stack.
  */
-	.balign	8
+.macro band lo, hi
+	cbz	x4, 4f
+	mov	x8, x4
+	mov	x9, #4320		/* 8 lines of 4320 bytes, 8 bytes a store */
+	movz	x10, #\lo
+	movk	x10, #\hi, lsl #16
+	orr	x10, x10, x10, lsl #32
+3:	str	x10, [x8], #8
+	subs	x9, x9, #1
+	b.ne	3b
+4:
+.endm
+
+/* a square: x14 = first pixel, x15 = first strip line, w16 = colour, x21 = width; 16 lines */
+.macro square
+	bl	tramp_square
+.endm
+
+	.balign	0x800
 	.globl chain_tramp, chain_tramp_end
 chain_tramp:
+	adr	x8, tramp_vectors
+	msr	vbar_el1, x8
+	isb
 	mov	x5, x0
-1:	cbz	x2, 2f
-	ldr	x4, [x1], #8
-	str	x4, [x0], #8
+	mov	x6, x1
+	mov	x7, x2
+	band	0x00c0, 0xff00		/* blue */
+	mov	x13, #0			/* MiB done */
+10:	mov	x12, #0x20000		/* 8-byte words in 1 MiB */
+11:	cbz	x2, 12f
+	ldr	x8, [x1], #8
+	str	x8, [x0], #8
 	sub	x2, x2, #8
-	b	1b
-2:	dsb	sy
+	subs	x12, x12, #1
+	b.ne	11b
+	mov	x14, #16
+	mul	x14, x13, x14
+	add	x14, x14, #24
+	mov	x15, #16
+	movz	w16, #0xff00
+	movk	w16, #0xffff, lsl #16	/* yellow */
+	mov	x21, #12
+	square
+	add	x13, x13, #1
+	b	10b
+12:	dsb	sy
+	/* check: every word of the destination equals the source */
+	mov	x0, x5
+	mov	x1, x6
+	mov	x2, x7
+	mov	x13, #0
+20:	mov	x12, #0x20000
+21:	cbz	x2, 23f
+	ldr	x8, [x0], #8
+	ldr	x9, [x1], #8
+	sub	x2, x2, #8
+	cmp	x8, x9
+	b.ne	22f
+	subs	x12, x12, #1
+	b.ne	21b
+	mov	x14, #16
+	mul	x14, x13, x14
+	add	x14, x14, #24
+	mov	x15, #40
+	movz	w16, #0xffff
+	movk	w16, #0xff00, lsl #16	/* cyan */
+	mov	x21, #12
+	square
+	add	x13, x13, #1
+	b	20b
+22:	band	0x0000, 0xffc0		/* red: stop */
+24:	wfe
+	b	24b
+23:	band	0xc000, 0xff00		/* green */
+	dsb	sy
 	ic	iallu
 	dsb	sy
 	isb
@@ -152,5 +226,86 @@ chain_tramp:
 	mov	x2, xzr
 	mov	x3, xzr
 	br	x5
+
+tramp_square:
+	cbz	x4, 33f
+	mov	x18, #0
+31:	cmp	x18, #16
+	b.ge	33f
+	add	x19, x15, x18
+	mov	x20, #4320
+	mul	x19, x19, x20
+	add	x19, x19, x14, lsl #2
+	add	x19, x19, x4
+	mov	x20, x21
+32:	str	w16, [x19], #4
+	subs	x20, x20, #1
+	b.ne	32b
+	add	x18, x18, #1
+	b	31b
+33:	ret
+
+/* x11 = value, x12 = bits, x15 = line: squares, MSB first; x30 saved in x22 */
+tramp_bits:
+	mov	x22, x30
+	mov	x17, #0
+41:	cmp	x17, x12
+	b.ge	43f
+	sub	x13, x12, x17
+	sub	x13, x13, #1
+	lsr	x13, x11, x13
+	movz	w16, #0x4040
+	movk	w16, #0xff40, lsl #16	/* grey = 0 */
+	tbz	x13, #0, 42f
+	mov	w16, #-1		/* white = 1 */
+42:	mov	x14, #24
+	mul	x14, x17, x14
+	add	x14, x14, #24
+	mov	x21, #18
+	square
+	add	x17, x17, #1
+	b	41b
+43:	mov	x30, x22
+	ret
+
+tramp_exc:
+	band	0x00c0, 0xffc0		/* magenta */
+	mrs	x11, esr_el1
+	mov	x12, #32
+	mov	x15, #80
+	bl	tramp_bits
+	mrs	x11, far_el1
+	mov	x12, #40
+	mov	x15, #104
+	bl	tramp_bits
+	mrs	x11, elr_el1
+	mov	x12, #40
+	mov	x15, #128
+	bl	tramp_bits
+51:	wfe
+	b	51b
+
+.macro tvent
+	.balign	0x80
+	b	tramp_exc
+.endm
+	.balign	0x800
+tramp_vectors:
+	tvent
+	tvent
+	tvent
+	tvent
+	tvent
+	tvent
+	tvent
+	tvent
+	tvent
+	tvent
+	tvent
+	tvent
+	tvent
+	tvent
+	tvent
+	tvent
 	.balign	8
 chain_tramp_end:

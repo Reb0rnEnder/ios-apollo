@@ -12,7 +12,8 @@ out/Image) replaces the kernel and the ramdisk becomes a SWEETDB1 container (shi
   0x00 "SWEETDB1", u32 version 1, u32 default entry (0 Android, 1 iOS), u32 timeout in s, u32 flags
   0x18 u64 kernel off/size, u64 ramdisk off/size, u64 xnu payload off/size (0 = read from ios_part)
   0x48 char ios_part[36]
-  every part 4 KiB aligned, offsets from the container's start.
+  every part 4 KiB aligned, offsets from the container's start; the kernel at 0x2000 or later, so that
+  0x800-0x1fff is free: the shim copies its copy-and-jump code there (shim/menu.c).
 
 --xnu embeds an xnu payload (tools/mkpayload.py); without it the iOS entry reads the payload from
 the GPT partition --ios-part (default iosboot: `fastboot flash iosboot shim/out/payload.bin`).
@@ -66,6 +67,8 @@ def main():
     ap.add_argument('--timeout', type=int, default=5)
     ap.add_argument('--ios-part', default='iosboot')
     ap.add_argument('--max-size', type=int, default=128 << 20)
+    ap.add_argument('--verbose', action='store_true', help='Android: show the addresses and probes before the jump')
+    ap.add_argument('--claim-size', action='store_true', help="shim header claims Android's image_size")
     a = ap.parse_args()
 
     hdr, parts = read_boot(a.stock)
@@ -83,13 +86,16 @@ def main():
     shim = open(a.shim, 'rb').read()
     if shim[0x38:0x3c] != b'ARM\x64':
         sys.exit(f'{a.shim}: not the shim Image (shim/out/Image)')
-    # ABL lays out the FDT and ramdisk behind the kernel's image_size: claim Android's, so they land
-    # where they land for the stock kernel, clear of the place the shim later copies Android's kernel to.
-    shim = bytearray(shim)
-    android_size = struct.unpack_from('<Q', kernel, 16)[0]
-    if android_size > struct.unpack_from('<Q', shim, 16)[0]:
-        struct.pack_into('<Q', shim, 16, android_size)
-    shim = bytes(shim)
+    # --claim-size: the shim's header claims Android's image_size, so that ABL lays the FDT and ramdisk
+    # out as for the stock kernel.
+    # (2026-12-06) Optional, off by default: with the claim, writes to 0xa2300000 froze the CPU; the
+    # test without it decides whether the claim was the cause.
+    if a.claim_size:
+        shim = bytearray(shim)
+        android_size = struct.unpack_from('<Q', kernel, 16)[0]
+        if android_size > struct.unpack_from('<Q', shim, 16)[0]:
+            struct.pack_into('<Q', shim, 16, android_size)
+        shim = bytes(shim)
     xnu = open(a.xnu, 'rb').read() if a.xnu else b''
     if xnu and xnu[:8] != b'SWEETXNU':
         sys.exit(f'{a.xnu}: not a SWEETXNU payload (tools/mkpayload.py)')
@@ -98,14 +104,19 @@ def main():
 
     body = b''
     offs = {}
-    start = -(-CONTAINER.size // ALIGN) * ALIGN
+    # header page, then a page the shim runs its copy-and-jump code from (memory ABL loaded for us)
+    start = 2 * ALIGN
     for key, data in (('kernel', kernel), ('ramdisk', parts['ramdisk']), ('xnu', xnu)):
         offs[key] = (start + len(body), len(data)) if data else (0, 0)
         body += pad(data)
-    head = CONTAINER.pack(b'SWEETDB1', 1, 1 if a.default == 'ios' else 0, a.timeout, 0,
+    head = CONTAINER.pack(b'SWEETDB1', 1, 1 if a.default == 'ios' else 0, a.timeout, 1 if a.verbose else 0,
                           *offs['kernel'], *offs['ramdisk'], *offs['xnu'], a.ios_part.encode())
-    container = pad(head) + body
+    container = head.ljust(start, b'\0') + body
 
+    k_off = offs['kernel'][0]
+    assert container[k_off + 0x38:k_off + 0x3c] == b'ARM\x64', 'container: kernel not at its offset'
+    r_off, r_len = offs['ramdisk']
+    assert container[r_off:r_off + r_len] == parts['ramdisk'], 'container: ramdisk not at its offset'
     page = hdr[8]
     dtb = parts['dtb']
     hdr[1], hdr[3] = len(shim), len(container)

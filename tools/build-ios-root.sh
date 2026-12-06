@@ -184,7 +184,7 @@ if ! fastboot devices | grep -q fastboot; then
 fi
 # With dual boot (tools/dualboot-install.sh) the iOS root has its own partition; userdata is Android's.
 target=userdata
-if fastboot getvar partition-size:iosroot 2>&1 | grep -q '^partition-size:iosroot: 0x'; then
+if grep -q '^partition-size:iosroot: *0x' <<<"$(fastboot getvar partition-size:iosroot 2>&1 || true)"; then
 	target=iosroot
 fi
 printf 'flashing the iOS root to %s\n' "$target"

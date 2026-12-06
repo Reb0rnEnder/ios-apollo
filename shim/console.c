@@ -13,6 +13,7 @@
 
 volatile uint32_t *con_fb = (volatile uint32_t *)FB_BASE;
 static uint32_t con_bg, draw_bg;
+uint32_t con_label = YELLOW;	/* the colour of labels (con_str, con_hex, con_hex2) */
 static int row;
 
 void con_clear(uint32_t bg)
@@ -68,7 +69,7 @@ void con_skip(void)
 
 void con_str(const char *label, const char *s)
 {
-	put_str(0, label, YELLOW);
+	put_str(0, label, con_label);
 	put_str(LABEL_COLS, s, WHITE);
 	row++;
 }
@@ -83,13 +84,13 @@ void con_hex(const char *label, uint64_t v)
 void con_hex2(const char *label, const char *a, uint32_t va, const char *b, uint32_t vb)
 {
 	char buf[9];
-	int col = put_str(0, label, YELLOW);
+	int col = put_str(0, label, con_label);
 	col = col < LABEL_COLS ? LABEL_COLS : col + 1;
-	col = put_str(col, a, YELLOW);
+	col = put_str(col, a, con_label);
 	fmt_hex(buf, va, 8);
 	col = put_str(col, buf, WHITE);
 	if (b) {
-		col = put_str(col + 1, b, YELLOW);
+		col = put_str(col + 1, b, con_label);
 		fmt_hex(buf, vb, 8);
 		put_str(col, buf, WHITE);
 	}
@@ -118,4 +119,35 @@ void con_bar(int r, int col, const char *s, uint32_t fg, uint32_t bg)
 int con_cols(void)
 {
 	return (FB_W - 2 * MARGIN) / CH_W;
+}
+
+/* s centred horizontally, its top at pixel line y, each font pixel scale x scale. */
+void con_big(int y, const char *s, int scale, uint32_t fg)
+{
+	int n = 0;
+	while (s[n])
+		n++;
+	int x0 = (FB_W - n * 8 * scale) / 2;
+	if (x0 < 0 || y < 0 || y + 16 * scale > FB_H)
+		return;
+	for (int i = 0; i < n; i++) {
+		char ch = s[i] < 0x20 || s[i] > 0x7e ? '?' : s[i];
+		const unsigned char *g = font8x16[ch - 0x20];
+		for (int gy = 0; gy < 16; gy++)
+			for (int gx = 0; gx < 8; gx++) {
+				if (!(g[gy] & (0x80 >> gx)))
+					continue;
+				for (int sy = 0; sy < scale; sy++) {
+					volatile uint32_t *p = con_fb + (y + gy * scale + sy) * (FB_STRIDE / 4)
+							       + x0 + (i * 8 + gx) * scale;
+					for (int sx = 0; sx < scale; sx++)
+						p[sx] = fg;
+				}
+			}
+	}
+}
+
+void con_row(int r)
+{
+	row = r;
 }
