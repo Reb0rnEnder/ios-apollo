@@ -1,0 +1,99 @@
+diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -72,6 +72,41 @@
+ 	default:
+ 		return -1;
+ 	}
++}
++
++/*
++ * (xnu 1005) whether NAME is one of sweetsc's; also used by kern_exec.c. libsystem_trace ignores
++ * OS_ACTIVITY_DT_MODE & co. when issetugid() says so (every launchd job with its own user is
++ * "setugid"): for these processes issetugid answers 0 (diagnostics only), and exec logs which of
++ * those variables arrived.
++ */
++bool sweet_sc_match_name(const char *name);
++
++bool
++sweet_sc_match_name(const char *name)
++{
++	if (sweet_sc_state == 0) {
++		sweet_sc_state = PE_parse_boot_argn("sweetsc", sweet_sc_names, sizeof(sweet_sc_names)) &&
++		    sweet_sc_names[0] != '\0' ? 1 : 2;
++	}
++	if (sweet_sc_state != 1) {
++		return false;
++	}
++	for (const char *t = sweet_sc_names; *t != '\0';) {
++		size_t n = 0;
++
++		while (t[n] != '\0' && t[n] != ',') {
++			n++;
++		}
++		if (n > 0 && strncmp(t, name, n) == 0 && name[n] == '\0') {
++			return true;
++		}
++		t += n;
++		if (*t == ',') {
++			t++;
++		}
++	}
++	return false;
+ }
+ 
+ static void
+@@ -252,6 +287,18 @@
+ 	AUDIT_SYSCALL_EXIT(code, proc, uthread, error);
+ 	if (__improbable(error > 0)) {
+ 		sweet_sc_log(proc, code, error, uthread);
++	}
++	if (__improbable(code == SYS_issetugid && error == 0 && uthread->uu_rval[0] != 0)) {
++		char sname[32] = { 0 };
++
++		proc_selfname(sname, sizeof(sname) - 1);
++		if (sweet_sc_match_name(sname)) {
++			uthread->uu_rval[0] = 0;
++			if (sweet_sc_logged < 3000) {
++				sweet_sc_logged++;
++				printf("SC %s[%d] issetugid 1 -> 0 (sweetsc)\n", sname, proc_pid(proc));
++			}
++		}
+ 	}
+ 
+ #if CONFIG_MACF
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -6125,6 +6125,31 @@
+ 	}
+ 
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
++	/* (xnu 1005) a sweetsc program: which logging/dyld variables it gets */
++	{
++		extern bool sweet_sc_match_name(const char *name);
++		const char *xpath = imgp->ip_strings + strlen(EXECUTABLE_KEY), *xname = xpath;
++
++		if (strncmp(imgp->ip_strings, EXECUTABLE_KEY, strlen(EXECUTABLE_KEY)) == 0) {
++			for (const char *c = xpath; *c != 0; c++) {
++				if (*c == '/') {
++					xname = c + 1;
++				}
++			}
++			if (*xname != 0 && sweet_sc_match_name(xname)) {
++				int shown = 0;
++
++				for (const char *e = imgp->ip_endargv; e != NULL && e < imgp->ip_strendp; e += strlen(e) + 1) {
++					if (strncmp(e, "OS_ACTIVITY", 11) == 0 || strncmp(e, "ACTIVITY_", 9) == 0 ||
++					    strncmp(e, "CFLOG", 5) == 0 || strncmp(e, "DYLD_", 5) == 0) {
++						printf("SC exec %s env %s\n", xname, e);
++						shown++;
++					}
++				}
++				printf("SC exec %s: %d env strings, %d logging/dyld ones\n", xname, imgp->ip_envc, shown);
++			}
++		}
++	}
+ 	/* one more variable for a program that gets a library inserted (see sweet_exec_inject) */
+ 	{
+ 		char inject[240];
