@@ -39,7 +39,7 @@ diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
 +static void
 +sweet_sc_log(struct proc *proc, unsigned int code, int error, struct uthread *uthread)
 +{
-+	char name[32], path[128];
++	char name[32] = { 0 }, path[128];
 +	size_t len = 0;
 +	int pa;
 +
@@ -50,17 +50,17 @@ diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
 +	if (sweet_sc_state != 1 || error <= 0 || sweet_sc_logged >= 3000) {
 +		return;
 +	}
-+	proc_name(proc_pid(proc), name, sizeof(name));
++	proc_selfname(name, sizeof(name) - 1);   /* the current process: no lookup by pid */
 +	for (const char *t = sweet_sc_names; *t != '\0';) {
 +		size_t n = 0;
 +
 +		while (t[n] != '\0' && t[n] != ',') {
 +			n++;
 +		}
-+		if (n > 0 && strncmp(t, name, n) == 0 && name[n] == '\0') {
++		if (n > 0 && n < sizeof(name) && strncmp(t, name, n) == 0 && name[n] == '\0') {
 +			path[0] = '\0';
 +			pa = sweet_sc_path_arg(code);
-+			if (pa >= 0 && copyinstr((user_addr_t)uthread->uu_arg[pa], path, sizeof(path), &len) != 0) {
++			if (pa >= 0 && uthread->uu_arg[pa] != 0 && copyinstr((user_addr_t)uthread->uu_arg[pa], path, sizeof(path), &len) != 0) {
 +				strlcpy(path, "?", sizeof(path));
 +			}
 +			sweet_sc_logged++;
