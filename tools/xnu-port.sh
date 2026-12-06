@@ -102,7 +102,17 @@ replay)
 		src=$p; [ -f "$PORTED/$n" ] && src=$PORTED/$n
 		[ -f "$PORTED/$n.drop" ] && { echo "$n dropped ($(head -1 "$PORTED/$n.drop"))"; continue; }
 		if git apply --index "$src" 2>/dev/null; then r=clean
-		elif git apply --index --3way "$src" >/dev/null 2>&1; then r=merged
+		elif git apply --index --3way "$src" >/dev/null 2>&1; then
+			# CI (dxb) applies with plain git apply: keep the merged result as the 10063 version
+			mkdir -p "$PORTED"
+			if git diff --cached --quiet; then
+				# already in this xnu: nothing to apply (empty patch files break dxb's git apply)
+				echo "already upstream in $TAG" > "$PORTED/$n.drop"; rm -f "$PORTED/$n"
+				r="already applied upstream (dropped: xnu/patches-10063/$n.drop)"
+			else
+				git diff --cached > "$PORTED/$n"
+				r="merged (regenerated: xnu/patches-10063/$n)"
+			fi
 		elif git reset -q --hard HEAD && git clean -fdq && ! missing_targets "$src" && patch -p1 -s --dry-run --fuzz=2 -f < "$src" >/dev/null 2>&1; then
 			# offsets / small context drift (patches without blob ids cannot merge 3-way): applied with
 			# GNU patch, regenerated into xnu/patches-10063/ so the next replay is clean. Review those.

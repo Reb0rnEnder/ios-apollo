@@ -1,0 +1,1 @@
+xnu-10063 MakeInc.def has no -enable-trivial-auto-var-init-zero-knowing-it-will-be-removed-from-clang flag; nothing to drop
