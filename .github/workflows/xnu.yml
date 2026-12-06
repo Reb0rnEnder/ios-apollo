@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       macos_version:
-        description: macOS release whose xnu to build (13.5 = xnu-8796, iOS 16 era)
+        description: macOS release whose xnu to build (13.5 = xnu-8796, iOS 16 era; 14.6 = xnu-10063, iPadOS 17 port)
         default: "13.5"
       kernel_config:
         description: RELEASE / DEVELOPMENT / DEBUG
@@ -19,6 +19,8 @@ on:
     branches: [main]
     paths:
       - "xnu/patches/**"
+      - "xnu/patches-10063/**"
+      - "tools/xnu-series-dir.sh"
       - "tools/validate-repo.py"
       - "tools/mk-wlfw-header.py"
       - "tools/mk-ath11k.sh"
@@ -65,8 +67,11 @@ jobs:
           git init -q dxb
           git -C dxb fetch -q --depth 1 "$DXB_REPO" "$DXB_SHA"
           git -C dxb checkout -q FETCH_HEAD
-          # 12.5-14.3 use the top-level patches dir; ours go next to blacktop's
-          cp xnu/patches/*.patch xnu/patches/*.sh dxb/patches/
+          # dxb reads 12.5-14.3 patches from patches/, 14.6-15.x from patches/15.0; ours go next to blacktop's
+          case "$MACOS_VERSION" in 14.6) pd=dxb/patches/15.0 ;; *) pd=dxb/patches ;; esac
+          echo "PATCH_DIR_OURS=$pd" >> "$GITHUB_ENV"
+          tools/xnu-series-dir.sh "$MACOS_VERSION" "$pd" > our-patches.txt
+          echo "$(wc -l < our-patches.txt) patches of ours for macOS $MACOS_VERSION"
           # libfirehose_kernel is built arm64e-only; the SWEET kernel is plain arm64
           sed -i '' 's/ARCHS="x86_64 arm64e" VALID_ARCHS="x86_64 arm64e"/ARCHS="x86_64 arm64e arm64" VALID_ARCHS="x86_64 arm64e arm64"/' dxb/build.sh
           grep -c 'VALID_ARCHS="x86_64 arm64e arm64"' dxb/build.sh
@@ -93,8 +98,8 @@ jobs:
           sed -i '' 's/^ *//' ath11k.sha256
           shasum -a 256 -c ath11k.sha256
           python3 tools/mk-wlfw-header.py ath11k sweet_wlfw_ath11k.h \
-            --patch dxb/patches/0999-generated-sweet-wlfw-ath11k.patch
-          head -3 dxb/patches/0999-generated-sweet-wlfw-ath11k.patch
+            --patch "$PATCH_DIR_OURS/0999-generated-sweet-wlfw-ath11k.patch"
+          head -3 "$PATCH_DIR_OURS/0999-generated-sweet-wlfw-ath11k.patch"
 
       - name: Deps
         run: |
@@ -184,7 +189,7 @@ jobs:
       # kernel linked without the Wi-Fi driver object runs sweet_lx.c's stand-ins. Both fail here.
       - name: Check every patch and the Wi-Fi driver are in
         run: |
-          ours=$( (cd xnu/patches && ls *.patch); echo 0999-generated-sweet-wlfw-ath11k.patch )
+          ours=$(cat our-patches.txt; echo 0999-generated-sweet-wlfw-ath11k.patch)
           if grep -F 'Skipping patch' build.log | grep -F "$ours"; then
             echo "a patch of ours was not applied"; exit 1
           fi

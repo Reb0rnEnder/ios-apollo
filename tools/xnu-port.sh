@@ -103,7 +103,7 @@ replay)
 		[ -f "$PORTED/$n.drop" ] && { echo "$n dropped ($(head -1 "$PORTED/$n.drop"))"; continue; }
 		if git apply --index "$src" 2>/dev/null; then r=clean
 		elif git apply --index --3way "$src" >/dev/null 2>&1; then r=merged
-		elif git reset -q --hard HEAD && ! missing_targets "$src" && patch -p1 -s --dry-run --fuzz=2 -f < "$src" >/dev/null 2>&1; then
+		elif git reset -q --hard HEAD && git clean -fdq && ! missing_targets "$src" && patch -p1 -s --dry-run --fuzz=2 -f < "$src" >/dev/null 2>&1; then
 			# offsets / small context drift (patches without blob ids cannot merge 3-way): applied with
 			# GNU patch, regenerated into xnu/patches-10063/ so the next replay is clean. Review those.
 			patch -p1 -s --fuzz=2 -f --no-backup-if-mismatch < "$src" >/dev/null
@@ -111,21 +111,28 @@ replay)
 			mkdir -p "$PORTED"
 			git diff --cached > "$PORTED/$n"
 			r="fuzzed (regenerated: review xnu/patches-10063/$n)"
-		elif git reset -q --hard HEAD && conf_append "$src"; then
+		elif git reset -q --hard HEAD && git clean -fdq && conf_append "$src"; then
 			git add -A
 			mkdir -p "$PORTED"
 			git diff --cached > "$PORTED/$n"
 			r="fuzzed+appended (only conf/files additions rejected: review xnu/patches-10063/$n)"
 		else
-			git reset -q --hard HEAD
+			git reset -q --hard HEAD && git clean -fdq
 			r="FAIL $(git diff --name-only --diff-filter=U | tr '\n' ' ')"
-			git reset -q --hard HEAD
+			git reset -q --hard HEAD && git clean -fdq
 			echo "$n $r"
 			echo "stopped: port $n by hand in $DIR, commit it as \"$n\", then: $0 export $n $DIR"
 			exit 1
 		fi
 		git commit -q -m "$n" --no-verify --allow-empty
 		echo "$n $r"
+	done
+	# patches that exist only for this xnu (e.g. 1000-*): after the series, in name order
+	for p in "$PORTED"/*.patch; do
+		n=$(basename "$p")
+		[ -f "$here/xnu/patches/$n" ] && continue
+		if git apply --index "$p" 2>/dev/null; then git commit -q -m "$n" --no-verify; echo "$n clean (10063 only)"
+		else echo "$n FAIL (10063 only)"; exit 1; fi
 	done
 	echo "all patches applied; dxb's patches/15.0 on top (dxb skips what does not apply):"
 	tmp=$(mktemp -d)
