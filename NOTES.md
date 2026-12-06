@@ -2,7 +2,15 @@
 
 ## Agent handoff / active work
 
-### >>> DUAL-BOOT MENU (2026-12-06, user: "get a proper boot menu so i can dualboot between android and ios preferably using something like simpleinit"): WRITTEN, BUILT ON THE HOST, NOTHING WRITTEN TO THE PHONE YET <<<
+### >>> DUAL-BOOT MENU (2026-12-06, user: "get a proper boot menu so i can dualboot between android and ios preferably using something like simpleinit"): MENU FLASHED TO boot, ANDROID CHAINLOAD WORKS; iOS ENTRY UNTESTED <<<
+
+**State 2026-12-06 (end of day, observed):**
+- **boot partition = dual-boot menu** (non-verbose, default Android, 5 s), commit c9232f1, written by `tools/dualboot-install.sh flash` from TWRP, sha256 read-back OK. **recovery = TWRP 3.7.1_12-16** re-flashed from recovery/recovery.img (fastboot flash recovery) and seen running (ro.twrp.version).
+- **Why TWRP had vanished (observed):** MIUI's `vendor_flash_recovery` service (/vendor/etc/init/vendor_flash_recovery.rc -> /vendor/bin/install-recovery.sh, class main, oneshot) restores stock recovery on every Android boot. While boot was stock (we only used `fastboot boot`), it rewrote recovery. **Guess, not yet verified:** it patches from the boot partition (recovery-from-boot.p), so with the menu in boot it should fail and TWRP should stay. CHECK after the first Android boot through the flashed menu.
+- **Chainload fixes (all in c9232f1, observed on the phone):** (1) writes to 0xA2300000..0xA23FFFFF freeze the CPU silently when the shim runs (cause unknown) -> kernel copied to 0xC0080000 (header flag bit 3 allows any 2 MiB base); (2) Linux panicked at ~34 s (rpmh-rsc BUG, AOP QMP timeouts) while 0xA0000000.. was usable -> FDT copy at 0xC4000000 with /memreserve/ 0xA0000000+64 MiB; Android stays up; (3) mkdualboot.py container padding bug (kernel not at 0x2000) fixed; (4) trampoline runs from the container's spare page db_pa+0x800, draws a progress strip at line 1700 under a centred white "Android" screen.
+- Menu entries: Android, iOS, Recovery, Fastboot, Reboot, Power off. **Recovery entry observed working** (rebooted into recovery). Fastboot entry, charger boot (androidboot.mode=charger -> menu skipped), long Android uptime/sleep/modem: NOT yet tested.
+- **iOS entry:** iosboot is still empty. Needs xnu run 47646374806 (patch 0187, root on iosroot with userdata fallback) checked, a payload built, `tools/dualboot-install.sh payload`, then a test.
+- Android boot images: menu wraps backup/dualboot/stock-boot.img (header v2). Flashing another boot.img/Magisk from TWRP replaces the menu; re-wrap via stock-boot.img + `dualboot-install.sh flash`.
 
 **User decisions (2026-12-06):** menu inside our shim (not UEFI/simple-init); **GPT change approved** ("change the gpt, ask before every action", wants automated install/uninstall scripts); default entry **Android**.
 - **Repo:** local main fast-forwarded from aTechGeekDev/main to 1f75f38 (was 57e9ca8, 74 behind). The user's uncommitted tools/mkiosroot.sh edit is kept, not committed.
