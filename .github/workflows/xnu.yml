@@ -29,7 +29,7 @@ on:
       - ".github/workflows/xnu.yml"
 
 concurrency:
-  group: xnu-${{ github.ref }}
+  group: xnu-${{ github.ref }}-${{ inputs.macos_version || '13.5' }}
   cancel-in-progress: true
 
 env:
