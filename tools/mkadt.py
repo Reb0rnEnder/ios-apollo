@@ -3,7 +3,7 @@
 
 Only what the early boot path actually reads (see NOTES.md); every MMIO
 address comes from the sweet live FDT. Usage:
-  mkadt.py OUT.adt [--dump] [--qemu] [--highmem] [--p3] [--native-display | --display-height N] [--artwork-subtype N] [--touch-fw FW.bin] [--gmu-fw a650_gmu.bin]
+  mkadt.py OUT.adt [--dump] [--qemu] [--highmem] [--p3] [--native-display | --display-height N] [--artwork-subtype N] [--device iPhone10,3|iPad7,1] [--touch-fw FW.bin] [--gmu-fw a650_gmu.bin]
             [--sqe-fw a650_sqe.fw] [--zap-mdt a650_zap.mdt] [--zap-seg a650_zap.b02] [--wifi-fw DIR|amss.bin] [--wifi-board FILE] [--wifi-mac aa:bb:cc:dd:ee:ff]
             [--bt-fw DIR]
 /product says the display is sRGB, not the iPhone X's P3 (--p3 keeps P3): see build().
@@ -100,6 +100,18 @@ FILE_PREFIXES = ('/usr/local/', '/Library/Wallpaper/', '/private/var/', '/System
                  '/System/Library/Extensions/')
 D22AP_ADT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '../research/ipsw-x/d22ap.adt')
 
+# The Apple device whose userland the root holds (--device, default iPhone10,3): its names in the root node, and
+# the real device tree whose /product MobileGestalt reads. iPad7,1 (iPad Pro 12.9" 2nd gen, J120AP) is the
+# iPadOS 17.7.x root (plain arm64); extract its tree the same way from the iPad IPSW:
+#   tools/remotezip.py URL Firmware/all_flash/DeviceTree.j120ap.im4p DIR
+#   ipsw img4 im4p extract DIR/Firmware/all_flash/DeviceTree.j120ap.im4p -o research/ipsw-ipad17/j120ap.adt
+# home-button-type: 2 = no Home button (iPhone X), 0 = Home button (iPad7,1).
+DEVICES = {
+    'iPhone10,3': dict(target='D22', board='D22AP', home_button=2, adt=D22AP_ADT),
+    'iPad7,1': dict(target='J120', board='J120AP', home_button=0,
+                    adt=os.path.join(os.path.dirname(os.path.abspath(__file__)), '../research/ipsw-ipad17/j120ap.adt')),
+}
+
 
 def d22ap_product(path=D22AP_ADT, child=None):
     """/product properties of the real D22AP tree (or of its child node CHILD: None if it
@@ -132,7 +144,8 @@ def node(name, props=(), children=()):
 
 def build(seed=None, qemu=False, highmem=False, touch_fw=None, gmu_fw=None, gpu_extra=(), p3=False, files=(),
           deletes=(), lists=(), wifi=(), macs=(), bt=(), moves=(), native_display=False, display_height=None,
-          artwork_subtype=None, options=()):
+          artwork_subtype=None, options=(), device='iPhone10,3'):
+    dev = DEVICES[device]
     """qemu=True: same tree, but with QEMU virt's GIC addresses and CNTFRQ (tools/qemu-sweet.py)."""
     phys_base, mem_size = (HIGH_PHYS_BASE, HIGH_MEM_SIZE) if highmem else (PHYS_BASE, MEM_SIZE)
     # Carve the panic log off the top so the kernel never allocates over it.
@@ -286,11 +299,11 @@ def build(seed=None, qemu=False, highmem=False, touch_fw=None, gmu_fw=None, gpu_
     buttons = node('buttons', [
         ph(),
         ('button-names', cstr('volup') + cstr('voldown') + cstr('hold')),
-        ('home-button-type', u32(2)),
+        ('home-button-type', u32(dev['home_button'])),
         ('opposed-power-vol-buttons', u32(1)),
     ])
 
-    product_props = d22ap_product()
+    product_props = d22ap_product(dev['adt'])
     if product_props and not p3:
         # The panel gets 8-bit 'BGRA' (the kernel copies every frame as such). With the iPhone X's
         # "P3", iOS picks deep-colour surfaces: with a GPU renderer CoreAnimation draws the screen
@@ -310,8 +323,8 @@ def build(seed=None, qemu=False, highmem=False, touch_fw=None, gmu_fw=None, gpu_
     # /product/haptics, as the iPhone X has it (xnu 0146; hakios-apollo's mkidentity.py copies it too): MobileGestalt's
     # DeviceSupportsClosedLoopHaptics. With it iOS plays its vibrations and feedbacks as waveforms on the audio
     # server's "Actuator" device (userland/audio), which sweet_haptic.c plays on the motor (apollo_haptic=5).
-    haptics = d22ap_product(child='haptics') if product_props else None
-    if product_props and haptics is None:
+    haptics = d22ap_product(dev['adt'], child='haptics') if product_props else None
+    if product_props and haptics is None and device.startswith('iPhone'):
         print('warning: the D22AP tree has no /product/haptics: iOS will not play haptics', file=sys.stderr)
     product = [node('product', [ph()] + product_props, [node('haptics', [ph()] + haptics)] if haptics else [])] \
         if product_props else []
@@ -326,10 +339,10 @@ def build(seed=None, qemu=False, highmem=False, touch_fw=None, gmu_fw=None, gpu_
     # only that string (patch 0016). Keep apollo/sm8250 for identification.
     return node('device-tree', [
         ph(),
-        ('compatible', cstr('D22AP') + cstr('iPhone10,3') + cstr('xiaomi,sweet') + cstr('xiaomi,apollo') + cstr('qcom,sm8250') + cstr('AppleARM')),
-        ('model', cstr('iPhone10,3')),
-        ('target-type', cstr('D22')),
-        ('target-sub-type', cstr('D22AP')),
+        ('compatible', cstr(dev['board']) + cstr(device) + cstr('xiaomi,sweet') + cstr('xiaomi,apollo') + cstr('qcom,sm8250') + cstr('AppleARM')),
+        ('model', cstr(device)),
+        ('target-type', cstr(dev['target'])),
+        ('target-sub-type', cstr(dev['board'])),
         ('manufacturer', cstr('Apple Inc.')),
         ('#address-cells', u32(2)),
         ('#size-cells', u32(2)),
@@ -523,6 +536,7 @@ if __name__ == '__main__':
                  display_height=int(sys.argv[sys.argv.index('--display-height') + 1]) if '--display-height' in sys.argv else None,
                  artwork_subtype=int(sys.argv[sys.argv.index('--artwork-subtype') + 1]) if '--artwork-subtype' in sys.argv else None,
                  options=options,
+                 device=sys.argv[sys.argv.index('--device') + 1] if '--device' in sys.argv else 'iPhone10,3',
                  files=files, deletes=deletes, lists=lists, wifi=wifi, macs=macs, bt=bt,
                  moves=moves)
     blob = adt.serialize(root)
