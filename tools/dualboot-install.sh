@@ -41,7 +41,7 @@ ask() {
 	read -r a
 	[ "$a" = yes ] || { printf 'Stopped; nothing more was done.\n'; exit 0; }
 }
-sh_() { adb shell "$@" | tr -d '\r'; }
+sh_() { adb shell "$@" </dev/null | tr -d '\r'; }
 # the first 8 bytes at a 4 KiB block of a device, as hex
 magic8() { sh_ "dd if=$1 bs=4096 skip=$2 count=1 2>/dev/null | head -c 8 | od -An -tx1" | tr -d ' \n'; }
 HEX_SWEETXNU=5357454554584e55
@@ -50,6 +50,8 @@ HEX_SWEETDB1=5357454554444231
 need_recovery() {
 	[ "$(adb get-state 2>/dev/null)" = recovery ] || die "the phone is not in recovery (TWRP) over adb"
 	[ "$(sh_ getprop ro.product.device)" = apollo ] || die "the connected phone is not apollo"
+	# sda and its partitions are cached separately: read what is really on the disk
+	sh_ "sync; echo 3 > /proc/sys/vm/drop_caches"
 	for t in sgdisk sha256sum blockdev dd od; do
 		sh_ "command -v $t" >/dev/null || die "TWRP has no $t"
 	done
@@ -114,13 +116,13 @@ step_backup() {
 		ask "save the LUN 0 partition table (sgdisk --backup) and the boot partition to $bk" \
 		    "Reads only. The GPT backup is what tools/dualboot-uninstall.sh restores."
 		sh_ "sgdisk --backup=/tmp/gpt-lun0.bin $LUN" >/dev/null
-		adb pull /tmp/gpt-lun0.bin "$bk/gpt-lun0-original.bin"
+		adb pull /tmp/gpt-lun0.bin "$bk/gpt-lun0-original.bin" </dev/null
 		sh_ "sgdisk --print $LUN" > "$bk/gpt-lun0-original.txt"
 	else
 		echo "GPT backup already there: $bk/gpt-lun0-original.bin"
 	fi
 	if [ ! -f "$bk/stock-boot.img" ]; then
-		adb pull /dev/block/by-name/boot "$bk/boot-partition.img"
+		adb pull /dev/block/by-name/boot "$bk/boot-partition.img" </dev/null
 		if head -c 8 "$bk/boot-partition.img" | grep -q 'ANDROID!' && ! is_dual_boot_image; then
 			mv "$bk/boot-partition.img" "$bk/stock-boot.img"
 			echo "stock Android boot image: $bk/stock-boot.img"
@@ -138,7 +140,7 @@ step_backup() {
 		printf 'Type yes to pull it, anything else to skip: '
 		local a; read -r a
 		if [ "$a" = yes ]; then
-			adb exec-out "dd if=$LUN bs=4194304 skip=$((uf / 1024)) count=$((vol / 4194304)) 2>/dev/null" > "$bk/iosroot.img.part"
+			adb exec-out "dd if=$LUN bs=4194304 skip=$((uf / 1024)) count=$((vol / 4194304)) 2>/dev/null" </dev/null > "$bk/iosroot.img.part"
 			[ "$(stat -c %s "$bk/iosroot.img.part")" = "$vol" ] || die "short pull: $bk/iosroot.img.part"
 			mv "$bk/iosroot.img.part" "$bk/iosroot.img"
 		fi
@@ -209,6 +211,7 @@ EOF
 	sh_ "sgdisk --delete=$ud --new=$ud:$uf:$((root_f - 1)) --typecode=$ud:$ty --partition-guid=$ud:$gu --change-name=$ud:userdata \
 	     --new=$ir:$root_f:$root_l --typecode=$ir:$LINUX_DATA --change-name=$ir:iosroot \
 	     --new=$ib:$boot_f:$boot_l --typecode=$ib:$LINUX_DATA --change-name=$ib:iosboot $LUN"
+	sh_ "sync; echo 3 > /proc/sys/vm/drop_caches"
 	sh_ "sgdisk --print $LUN" > "$bk/gpt-lun0-dualboot.txt"
 	tail -4 "$bk/gpt-lun0-dualboot.txt"
 	[ "$(partnum iosroot)" = "$ir" ] && [ "$(partnum iosboot)" = "$ib" ] || die "the new entries are not there; check $bk/gpt-lun0-dualboot.txt"
@@ -216,9 +219,9 @@ EOF
 	say "The recovery kernel still sees the old sizes: reboot into TWRP before step 4."
 	ask "reboot the phone into recovery now (adb reboot recovery)" \
 	    "If TWRP is not installed in the recovery partition, boot it again from fastboot instead, then rerun this script."
-	adb reboot recovery
+	adb reboot recovery </dev/null
 	printf 'waiting for recovery...\n'
-	adb wait-for-recovery
+	adb wait-for-recovery </dev/null
 	sleep 3
 }
 
@@ -242,6 +245,7 @@ step_format() {
 	    "Zeroes its first 64 MiB, then TWRP's 'format data' (also clears TWRP's view of Android encryption). iosroot is not touched."
 	sh_ "dd if=/dev/zero of=\$(readlink -f /dev/block/by-name/userdata) bs=4194304 count=16 2>&1 | tail -1"
 	sh_ "twrp format data" || true
+	sh_ "sync; echo 3 > /proc/sys/vm/drop_caches"
 	if [ "$(sh_ "dd if=/dev/block/by-name/userdata bs=1 skip=1024 count=4 2>/dev/null | od -An -tx1" | tr -d ' ')" != 1020f5f2 ]; then
 		say "TWRP did not leave an f2fs on userdata. In TWRP: Wipe > Format Data > yes, then rerun this script."
 		exit 1
@@ -275,7 +279,7 @@ step_flash() {
 	[ "$size" -le "$part" ] || die "image $size bytes > boot partition $part"
 	ask "write $bk/dualboot.img ($((size >> 20)) MiB) to the boot partition" \
 	    "Stock boot image saved at $bk/stock-boot.img; tools/dualboot-uninstall.sh boot puts it back."
-	adb push "$bk/dualboot.img" /tmp/dualboot.img
+	adb push "$bk/dualboot.img" /tmp/dualboot.img </dev/null
 	sh_ "dd if=/tmp/dualboot.img of=\$(readlink -f /dev/block/by-name/boot) bs=4194304 2>&1 | tail -1; sync"
 	local a b
 	a=$(sha256sum < "$bk/dualboot.img" | cut -d' ' -f1)
@@ -295,7 +299,7 @@ step_payload() {
 	size=$(stat -c %s "$f"); part=$(devsize iosboot)
 	[ "$size" -le "$part" ] || die "payload $size bytes > iosboot $part"
 	ask "write $f ($((size >> 20)) MiB) to iosboot" "(Later, from fastboot: fastboot flash iosboot FILE does the same.)"
-	adb push "$f" /tmp/payload.bin
+	adb push "$f" /tmp/payload.bin </dev/null
 	sh_ "dd if=/tmp/payload.bin of=\$(readlink -f /dev/block/by-name/iosboot) bs=4194304 2>&1 | tail -1; sync; rm /tmp/payload.bin"
 	local a b
 	a=$(sha256sum < "$f" | cut -d' ' -f1)

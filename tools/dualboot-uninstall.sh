@@ -23,7 +23,7 @@ ask() {
 	read -r a
 	[ "$a" = yes ] || { printf 'Stopped; nothing more was done.\n'; exit 0; }
 }
-sh_() { adb shell "$@" | tr -d '\r'; }
+sh_() { adb shell "$@" </dev/null | tr -d '\r'; }
 partnum() { sh_ "sgdisk --print $LUN" | awk -v n="$1" '$1 ~ /^[0-9]+$/ && $NF == n { print $1 }'; }
 range() { sh_ "sgdisk --info=$1 $LUN" | awk '/^First sector/ { f = $3 } /^Last sector/ { l = $3 } END { print f, l }'; }
 hfs_at() {
@@ -36,6 +36,8 @@ hfs_at() {
 need_recovery() {
 	[ "$(adb get-state 2>/dev/null)" = recovery ] || die "the phone is not in recovery (TWRP) over adb"
 	[ "$(sh_ getprop ro.product.device)" = apollo ] || die "the connected phone is not apollo"
+	# sda and its partitions are cached separately: read what is really on the disk
+	sh_ "sync; echo 3 > /proc/sys/vm/drop_caches"
 }
 
 restore_boot() {
@@ -45,7 +47,7 @@ restore_boot() {
 	local size
 	size=$(stat -c %s "$bk/stock-boot.img")
 	ask "write $bk/stock-boot.img ($((size >> 20)) MiB) to the boot partition"
-	adb push "$bk/stock-boot.img" /tmp/stock-boot.img
+	adb push "$bk/stock-boot.img" /tmp/stock-boot.img </dev/null
 	sh_ "dd if=/tmp/stock-boot.img of=\$(readlink -f /dev/block/by-name/boot) bs=4194304 2>&1 | tail -1; sync; rm /tmp/stock-boot.img"
 	[ "$(sha256sum < "$bk/stock-boot.img" | cut -d' ' -f1)" = "$(sh_ "head -c $size /dev/block/by-name/boot | sha256sum" | cut -d' ' -f1)" ] ||
 		die "boot partition read-back differs"
@@ -83,8 +85,8 @@ full() {
 	echo "Saved table (from before the install):"
 	sed -n '/^Number/,$p' "$bk/gpt-lun0-original.txt" | tail -3
 	ask "restore the GPT of $LUN from $bk/gpt-lun0-original.bin (iosroot and iosboot entries disappear, userdata full size)"
-	adb push "$bk/gpt-lun0-original.bin" /tmp/gpt-lun0.bin
-	sh_ "sgdisk --load-backup=/tmp/gpt-lun0.bin $LUN"
+	adb push "$bk/gpt-lun0-original.bin" /tmp/gpt-lun0.bin </dev/null
+	sh_ "sgdisk --load-backup=/tmp/gpt-lun0.bin $LUN; sync; echo 3 > /proc/sys/vm/drop_caches"
 	[ -z "$(partnum iosroot)" ] || die "iosroot is still listed; check sgdisk --print $LUN"
 	[ -n "$(hfs_at "$LUN" "$uf")" ] || die "no HFS+ volume at userdata's start after the restore?!"
 
