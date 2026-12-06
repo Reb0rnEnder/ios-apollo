@@ -1,0 +1,90 @@
+diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -43,6 +43,76 @@
+ 
+ extern void
+ unix_syscall(struct arm_saved_state * regs, thread_t thread_act, struct proc * proc);
++
++/*
++ * (xnu 1004, 10063 only) sweetsc=NAME,NAME...: every failing BSD system call of the named
++ * processes (names as proc_name gives them, 16 characters at most) is logged, the first 3000:
++ * "SC name[pid] call -> errno a0 a1 a2 path". iPadOS 17's containermanagerd_system hands out
++ * no system containers on our HFS+ root (backboardd, lsd crash on a nil container path) and its
++ * os_log does not reach us.
++ */
++extern const char *syscallnames[];
++static char sweet_sc_names[160];
++static int sweet_sc_state;              /* 0 boot-arg not read yet, 1 on, 2 off */
++static uint32_t sweet_sc_logged;
++
++/* which argument is a path (-1: none) */
++static int
++sweet_sc_path_arg(unsigned int code)
++{
++	switch (code) {
++	case 5: case 9: case 10: case 12: case 15: case 16: case 33: case 57: case 58: case 128:
++	case 132: case 136: case 137: case 188: case 190: case 191: case 200: case 216: case 220:
++	case 221: case 234: case 236: case 238: case 240: case 242: case 279: case 338: case 340:
++	case 341: case 342: case 345: case 398:
++		return 0;
++	case 462: case 463: case 464: case 465: case 466: case 467: case 470: case 471: case 472:
++	case 473: case 475: case 476: case 488:
++		return 1;
++	default:
++		return -1;
++	}
++}
++
++static void
++sweet_sc_log(struct proc *proc, unsigned int code, int error, struct uthread *uthread)
++{
++	char name[32], path[128];
++	size_t len = 0;
++	int pa;
++
++	if (sweet_sc_state == 0) {
++		sweet_sc_state = PE_parse_boot_argn("sweetsc", sweet_sc_names, sizeof(sweet_sc_names)) &&
++		    sweet_sc_names[0] != '\0' ? 1 : 2;
++	}
++	if (sweet_sc_state != 1 || error <= 0 || sweet_sc_logged >= 3000) {
++		return;
++	}
++	proc_name(proc_pid(proc), name, sizeof(name));
++	for (const char *t = sweet_sc_names; *t != '\0';) {
++		size_t n = 0;
++
++		while (t[n] != '\0' && t[n] != ',') {
++			n++;
++		}
++		if (n > 0 && strncmp(t, name, n) == 0 && name[n] == '\0') {
++			path[0] = '\0';
++			pa = sweet_sc_path_arg(code);
++			if (pa >= 0 && copyinstr((user_addr_t)uthread->uu_arg[pa], path, sizeof(path), &len) != 0) {
++				strlcpy(path, "?", sizeof(path));
++			}
++			sweet_sc_logged++;
++			printf("SC %s[%d] %s -> %d %llx %llx %llx %s\n", name, proc_pid(proc),
++			    code < nsysent ? syscallnames[code] : "?", error, uthread->uu_arg[0],
++			    uthread->uu_arg[1], uthread->uu_arg[2], path);
++			return;
++		}
++		t += n;
++		if (*t == ',') {
++			t++;
++		}
++	}
++}
+ 
+ static int      arm_get_syscall_args(uthread_t, struct arm_saved_state *, const struct sysent *);
+ static int      arm_get_u32_syscall_args(uthread_t, arm_saved_state32_t *, const struct sysent *);
+@@ -180,6 +250,9 @@
+ 	AUDIT_SYSCALL_ENTER(code, proc, uthread);
+ 	error = (*(callp->sy_call))(proc, &uthread->uu_arg[0], &(uthread->uu_rval[0]));
+ 	AUDIT_SYSCALL_EXIT(code, proc, uthread, error);
++	if (__improbable(error > 0)) {
++		sweet_sc_log(proc, code, error, uthread);
++	}
+ 
+ #if CONFIG_MACF
+ skip_syscall:
