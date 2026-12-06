@@ -4,12 +4,16 @@
   tools/launchd-oslog.py ROOT OUT_DIR NAME...
 
 ROOT is the root image mounted read-only (its /System/Library/xpc/launchd.plist is the phone's). Every job whose
-program's file name is one of NAME... gets OS_ACTIVITY_DT_MODE=YES (its os_log messages also go to stderr). Their
+program's file name is one of NAME... gets ENV below (its os_log messages also go to stderr). Their
 stderr is /dev/null; add the process names to the boot-arg sweetnull= and the kernel copies those writes into its
 log (|name| lines). OUT_DIR gets launchd.plist + launchd.txt (mkadt.py --files-from) and the original +
 launchd-undo.txt. Like tools/launchd-edit.py, which removes jobs instead.
 """
 import os, plistlib, shutil, sys
+
+# libsystem_trace's switches for a copy of os_log on stderr (17.7.11 strings); dyld passes them only when AMFI's
+# dyld policy allows it: on our kernel boot-arg sweetinject must be set (sweetinject=- injects nothing)
+ENV = {'OS_ACTIVITY_DT_MODE': 'YES', 'ACTIVITY_LOG_STDERR': '1', 'CFLOG_FORCE_STDERR': '1'}
 
 
 def main():
@@ -30,7 +34,7 @@ def main():
                 continue
             prog = job.get('Program') or (job.get('ProgramArguments') or [''])[0]
             if os.path.basename(prog) in names:
-                job.setdefault('EnvironmentVariables', {})['OS_ACTIVITY_DT_MODE'] = 'YES'
+                job.setdefault('EnvironmentVariables', {}).update(ENV)
                 done.append(job.get('Label', path))
     if not done:
         sys.exit('no job runs any of ' + ', '.join(sorted(names)))
