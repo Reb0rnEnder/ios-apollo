@@ -4,13 +4,13 @@
  *
  *                 apollo                    big, as "Android"/"iOS" on the hand-over screens
  *                dual boot
- *   +---------------------------------------+
- *   |                                       |
- *   | * Android                             |  highlighted: black on white
- *   |   iOS                                 |
- *   |   ...                                 |
- *   |                                       |
- *   +---------------------------------------+
+ *   ┌───────────────────────────────────────┐   drawn as 3-px lines
+ *   │                                       │
+ *   │ * Android                             │  highlighted: black on white
+ *   │   iOS                                 │
+ *   │   ...                                 │
+ *   │                                       │
+ *   └───────────────────────────────────────┘
  *     The highlighted entry starts in 5 s.
  *     (status)
  *
@@ -53,15 +53,17 @@ static void center(int y, const char *s, uint32_t fg)
 	con_big(y + (sc == 1 ? 8 : 0), s, sc, fg);
 }
 
-static void box_line(int r, char edge, char fill)
+/* The box as lines, like GRUB's box-drawing characters (the font is ASCII only): through the middle of
+ * the character cells of rows top..bottom, columns BOX_COL..BOX_COL + BOX_IN + 1. */
+#define BOX_LINE	3
+static void box(int top, int bottom)
 {
-	char line[BOX_IN + 3];
-	line[0] = edge;
-	for (int i = 1; i <= BOX_IN; i++)
-		line[i] = fill;
-	line[BOX_IN + 1] = edge;
-	line[BOX_IN + 2] = 0;
-	con_text(r, BOX_COL, line, LIGHT, BLACK);
+	int x0 = 24 + BOX_COL * 24 + 12 - BOX_LINE / 2, x1 = 24 + (BOX_COL + BOX_IN + 1) * 24 + 12 - BOX_LINE / 2;
+	int y0 = 24 + top * 48 + 24 - BOX_LINE / 2, y1 = 24 + bottom * 48 + 24 - BOX_LINE / 2;
+	con_rect(x0, y0, x1 - x0 + BOX_LINE, BOX_LINE, LIGHT);
+	con_rect(x0, y1, x1 - x0 + BOX_LINE, BOX_LINE, LIGHT);
+	con_rect(x0, y0, BOX_LINE, y1 - y0 + BOX_LINE, LIGHT);
+	con_rect(x1, y0, BOX_LINE, y1 - y0 + BOX_LINE, LIGHT);
 }
 
 void md_entries(const char (*names)[MD_NAME_LEN], int n, int sel)
@@ -99,10 +101,7 @@ void md_screen(const char (*names)[MD_NAME_LEN], int n, int sel, const char *key
 	con_big(TITLE_Y, "apollo", TITLE_SCALE, WHITE);
 	con_big(SUB_Y, "dual boot", 3, DIM);
 
-	box_line(BOX_ROW, '+', '-');
-	for (int r = BOX_ROW + 1; r < ENTRY_ROW + n + 1; r++)
-		box_line(r, '|', ' ');
-	box_line(ENTRY_ROW + n + 1, '+', '-');
+	box(BOX_ROW, ENTRY_ROW + n + 1);
 	md_entries(names, n, sel);
 
 	if (keys_note) {

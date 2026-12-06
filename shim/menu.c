@@ -542,9 +542,16 @@ void menu_main(uintptr_t fdt, uintptr_t db_pa)
 		keys_ok = 0;	/* fall through to the menu, which then waits */
 	}
 
+	/* The menu first: if the USB bring-up takes the phone down, the screen still shows how far it got. */
+	usb_state = "starting...";
+	draw_all(sel, keys_ok ? 0 : "keys not readable: default only");
+#ifdef MENU_NO_USB
+	usb_state = "off (built without it)";
+#else
 	const char *uwhy = usb_init();
 	usb_up = !uwhy;
 	usb_state = uwhy ? uwhy : "on: /dev/ttyACM* on the PC (type list)";
+#endif
 	int was_connected = 0;
 
 	draw_all(sel, keys_ok ? 0 : "keys not readable: default only");
