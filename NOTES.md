@@ -2,6 +2,17 @@
 
 ## Agent handoff / active work
 
+### >>> DUAL-BOOT MENU (2026-12-06, user: "get a proper boot menu so i can dualboot between android and ios preferably using something like simpleinit"): DESIGN, NOTHING FLASHED <<<
+
+- **Repo:** local main fast-forwarded from aTechGeekDev/main to 1f75f38 (was 57e9ca8, 74 commits behind). The user's uncommitted tools/mkiosroot.sh edit is kept.
+- **Device (observed 2026-12-06, TWRP 3.7.1_12-16 over adb, serial not recorded):** A-only (no slot suffix). `boot` sde50 128 MiB = stock PixelOS boot, sha256 identical to backup/boot.img (v2 header, kernel 52,736,016 B, ramdisk 1,329,780 B, dtb identical to dtb/boot_unpacked/dtb). `recovery` sda28 128 MiB. `userdata` sda34, LBA 2883584..30935034 (107 GiB, the last partition of LUN0, 0 free sectors). userdata starts with the iOS HFSX volume (block 4096, 0x400000 blocks = 16 GiB); the kernel log ring is the LAST 1025 blocks of the root partition (sweet-log-pull.sh). So Android has no /data at present: it cannot boot until it gets its own userdata.
+- **simple-init / UEFI:** simple-init is a GUI for a UEFI port (Mu-Silicium/edk2-msm style). No apollo port with an Android chainload was found, and our shim/xnu depend on ABL's handoff state (cont-splash framebuffer, UFS link, GIC), which a UEFI stage would change. Not pursued unless the user insists.
+- **Proposed design (awaiting user decisions):**
+  1. The shim becomes the boot menu, flashed to `boot`: ABL -> shim draws a menu on the cont-splash framebuffer, volume keys move, power selects (PMIC PON/GPIO via SPMI, as xnu's apollo_pmic.c), timeout default.
+  2. Android entry: the stock kernel+ramdisk travel in the boot image; the shim chainloads Linux with ABL's own FDT (dtbo applied, /chosen bootargs already include androidboot.*), replacing `console=null` with the stock cmdline and setting linux,initrd-start/end.
+  3. iOS entry: payload.bin read by the shim's UFS reader from a new raw partition (`fastboot flash iosboot payload.bin`). `fastboot boot shim-boot.img` with a payload keeps working as today (no menu).
+  4. Storage: GPT change on LUN0 (needs user approval; AGENTS said no GPT changes): userdata shrunk, new `iosroot` (>= 16 GiB + log ring) and `iosboot` at the end; the HFS image copied to iosroot and verified before the GPT is rewritten; then Android's userdata formatted. Kernel: `ufsroot` default "iosroot", fallback "userdata" (boot line has no room for a new arg). Tools (log pull, sweet-push, extents) to follow the new partition.
+
 ### >>> REVIEW (2026-11-05, user: "look into everything for conflicts and bugs and fix"; Metal agent) <<<
 
 - **Git/CI:** main = this branch (no divergence); branch `claude/wonderful-allen-3gaupe` fully merged into main by the other agent; `claude/blissful-hypatia-6ut4kn` is the old Bluetooth branch (Oct 30), its work (0144/0145) already in main -- stale, not merged again. Patch series 0001-0186 contiguous; validate-repo passes; machine_routines.c and sched_prim.c (not series-created) checked separately against xnu-8796.141.3. Last builds green: xnu 41844548555 (0184), metal2 41845122846 (Turnip 0102 + LTO plug-in).
