@@ -1,0 +1,1 @@
+already in xnu-10063: bsd/sys/uio_internal.h has UIO_STACKBUF
