@@ -31,3 +31,7 @@ extern uint32_t con_label;	/* label colour, YELLOW unless changed */
 void con_big(int y, const char *s, int scale, uint32_t fg);
 /* the next con_str/con_hex line goes to text row r */
 void con_row(int r);
+/* 1: a smaller font (scale 2) for the following lines, 0: back to normal */
+void con_small(int on);
+/* a filled rectangle in pixels */
+void con_rect(int x, int y, int w, int h, uint32_t c);

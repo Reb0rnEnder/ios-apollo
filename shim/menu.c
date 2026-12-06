@@ -64,7 +64,7 @@ enum { E_ANDROID, E_IOS, E_RECOVERY, E_FASTBOOT, E_REBOOT, E_OFF, E_COUNT };
 #define PON_SUBTYPE		0x05
 #define PON_SOFT_RB_SPARE	0x8f
 #define IMEM_RESTART_REASON	0x146bf65cUL
-#define STRIP_LINE		1700	/* the copy-and-jump code's progress strip (start.S) */
+#define BAR_LINE		2100	/* the copy-and-jump code's progress bar (start.S: x 140, 800 x 24) */
 
 extern char _head[], chain_tramp[], chain_tramp_end[];
 typedef void (*tramp_t)(uint64_t dst, uint64_t src, uint64_t len, uint64_t fdt, uint64_t fb);
@@ -167,6 +167,27 @@ static void probe(const char *what, uint64_t at, uint64_t len, int write)
 	con_bar(ROW_PROBE, 0, line, GREY, BLACK);
 }
 
+/* The hand-over screen, the same for both systems: a log top left (small font, left on for what
+ * follows), the system's name in the middle, an empty progress bar at the bottom. */
+#define BAR_X	140
+#define BAR_W	800
+#define BAR_H	24
+static void handover(const char *name)
+{
+	con_clear(BLACK);
+	con_big(1100, name, 8, WHITE);
+	con_rect(BAR_X - 6, BAR_LINE - 6, BAR_W + 12, BAR_H + 12, GREY);
+	con_rect(BAR_X - 3, BAR_LINE - 3, BAR_W + 6, BAR_H + 6, BLACK);
+	con_small(1);
+	con_str("boot", name);
+}
+
+static void bar(uint64_t done, uint64_t total)
+{
+	if (total)
+		con_rect(BAR_X, BAR_LINE, (int)(BAR_W * (done < total ? done : total) / total), BAR_H, WHITE);
+}
+
 static const char *boot_android(uintptr_t fdt, uintptr_t db_pa)
 {
 	const struct dualboot *db = (const struct dualboot *)db_pa;
@@ -256,18 +277,27 @@ static const char *boot_android(uintptr_t fdt, uintptr_t db_pa)
 		probe("READ", k, ksize, 0);
 		probe("WRITE", dst, image_size, 1);
 	}
-	/* The hand-over screen. The strip under it (start.S): bar blue = copying, green = starting,
-	 * red = the copy differs, magenta = a fault (with ESR/FAR/ELR as squares); squares = MiB copied
-	 * (yellow) and checked (cyan). */
-	con_clear(BLACK);
-	con_big(1000, "Android", 8, WHITE);
-	con_big(1180, "starting", 3, GREY);
+	/* The hand-over screen: a log top left, "Android" in the middle, the progress bar (start.S) at the
+	 * bottom: white = copied then checked; red = the copy differs; magenta = a fault (ESR/FAR/ELR as
+	 * squares above it). */
+	handover("Android");
+	con_hex("k src", k);
+	con_hex("k dst", dst);
+	con_hex("k size", ksize);
+	con_hex("img size", image_size);
+	con_hex("ramdisk", r);
+	con_hex("rd size", rsize);
+	con_hex("fdt", fdt);
+	con_hex2("kept", "at=", GUARDED_PA, "MiB=", GUARDED_SIZE >> 20);
+	con_hex("tramp", tramp_pa);
+	con_str("mode", fdt_chosen_contains(fdt, "bootargs", "androidboot.mode=charger") ? "charger" : "normal");
+	con_str("", "copying the kernel, checking it, starting Linux");
 	/* The copy-and-jump code to spare memory, then off we go; this image is overwritten. */
 	volatile uint32_t *td = (volatile uint32_t *)tramp_pa;
 	for (uint64_t i = 0; i < tramp_len / 4; i++)
 		td[i] = ((const uint32_t *)chain_tramp)[i];
 	__asm__ volatile("dsb sy; ic iallu; dsb sy; isb" ::: "memory");
-	((tramp_t)tramp_pa)(dst, k, (ksize + 7) & ~7UL, fdt, FB_BASE + (uint64_t)STRIP_LINE * FB_STRIDE);
+	((tramp_t)tramp_pa)(dst, k, (ksize + 7) & ~7UL, fdt, FB_BASE + (uint64_t)BAR_LINE * FB_STRIDE);
 	return "kernel returned";
 }
 
@@ -278,8 +308,14 @@ static const char *boot_ios(uintptr_t db_pa)
 	const struct dualboot *db = (const struct dualboot *)db_pa;
 	if (db->xnu_size) {
 		uintptr_t p = db_pa + db->xnu_off;
-		con_clear(BLACK);
-		return loader_boot_at(p, p + db->xnu_size);
+		handover("iOS");
+		con_str("payload", "in this image");
+		con_hex("at", p);
+		con_hex("size", db->xnu_size);
+		bar(1, 1);
+		const char *err = loader_boot_at(p, p + db->xnu_size);
+		con_small(0);
+		return err;
 	}
 
 	char part[37];
@@ -302,10 +338,25 @@ static const char *boot_ios(uintptr_t db_pa)
 	if (!size || size > (uint64_t)nblocks * 4096 || size > PAYLOAD_MAX)
 		return "iOS boot partition: bad payload header";
 	uint32_t blocks = (uint32_t)((size + 4095) / 4096);
-	if (blocks > 1 && !ufs_read(first + 1, blocks - 1, (void *)(PAYLOAD_PA + 4096)))
-		return "UFS read error";
-	con_clear(BLACK);
-	return loader_boot_at(PAYLOAD_PA, PAYLOAD_PA + size);
+	handover("iOS");
+	con_str("part", part);
+	con_hex("lba", first);
+	con_hex("size", size);
+	con_hex("to", PAYLOAD_PA);
+	con_str("", "reading the kernel, then starting it");
+	/* the bar: reading, 4 MiB at a time */
+	for (uint32_t b = 1; b < blocks; b += 1024) {
+		uint32_t n = blocks - b < 1024 ? blocks - b : 1024;
+		if (!ufs_read(first + b, n, (void *)(PAYLOAD_PA + (uint64_t)b * 4096))) {
+			con_small(0);
+			return "UFS read error";
+		}
+		bar(b + n, blocks);
+	}
+	bar(1, 1);
+	const char *err = loader_boot_at(PAYLOAD_PA, PAYLOAD_PA + size);
+	con_small(0);
+	return err;
 }
 
 /* ---- menu ---- */
@@ -355,6 +406,7 @@ static void countdown(int entry, unsigned s)
 
 static void draw_all(int sel, const char *why_keys)
 {
+	con_small(0);
 	con_clear(BLACK);
 	con_bar(ROW_TITLE, 0, "apollo dual boot", WHITE, BLACK);
 	draw_entries(sel);
@@ -420,6 +472,7 @@ void menu_main(uintptr_t fdt, uintptr_t db_pa)
 	/* Plugged in while off: ABL boots for the charging screen, which is Android's. */
 	if (fdt_chosen_contains(fdt, "bootargs", "androidboot.mode=charger")) {
 		const char *why = boot_android(fdt, db_pa);
+		con_small(0);
 		con_clear(BLACK);
 		con_str("ANDROID", why);
 		keys_ok = 0;	/* fall through to the menu, which then waits */

@@ -5,7 +5,8 @@
 #include "console.h"
 #include "font.h"
 
-#define SCALE		3
+static int scale = 3;
+#define SCALE		scale
 #define CH_W		(8 * SCALE)
 #define CH_H		(16 * SCALE)
 #define MARGIN		24
@@ -150,4 +151,16 @@ void con_big(int y, const char *s, int scale, uint32_t fg)
 void con_row(int r)
 {
 	row = r;
+}
+
+void con_small(int on)
+{
+	scale = on ? 2 : 3;
+}
+
+void con_rect(int x, int y, int w, int h, uint32_t c)
+{
+	for (int j = y; j < y + h && j < FB_H; j++)
+		for (int i = x; i < x + w && i < FB_W; i++)
+			con_fb[j * (FB_STRIDE / 4) + i] = c;
 }

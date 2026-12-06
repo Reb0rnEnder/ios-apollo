@@ -131,31 +131,35 @@ exc_common:
  * Android chainload (menu.c): copied to spare memory (0x800 aligned) and run
  * from there, since the kernel goes where this image is. x0 = destination,
  * x1 = source, x2 = length (a multiple of 8), x3 = FDT, x4 = framebuffer
- * (where to draw: the first line of a strip; 0 = draw nothing). In the strip:
- *   a bar over its lines 0-7: blue = started, red = the copy differs from its
- *     source (stops), green = copied and checked, jumping; magenta = an
- *     exception (stops) with ESR / FAR / ELR as rows of squares at strip
- *     lines 80 / 104 / 128 (MSB left, white = 1);
- *   one yellow square per MiB copied (line 16), one cyan per MiB checked
- *   (line 40).
+ * address of the progress bar's top line (0 = draw nothing). The bar
+ * (pixels BAR_X.., BAR_W wide, BAR_H lines; menu.c draws its outline) fills
+ * white over the copy and then the check, a step per MiB; it turns red if the
+ * copy differs from its source (stops), magenta on an exception (stops; ESR /
+ * FAR / ELR as rows of squares above it, MSB left, white = 1).
  * Its own exception vectors (the shim's are overwritten by the copy). MMU and
  * D-cache stay off; enters the kernel as the arm64 boot protocol asks:
  * x0 = FDT, x1-x3 = 0. Position independent, no stack.
  */
-.macro band lo, hi
-	cbz	x4, 4f
-	mov	x8, x4
-	mov	x9, #4320		/* 8 lines of 4320 bytes, 8 bytes a store */
-	movz	x10, #\lo
-	movk	x10, #\hi, lsl #16
-	orr	x10, x10, x10, lsl #32
-3:	str	x10, [x8], #8
-	subs	x9, x9, #1
-	b.ne	3b
-4:
+#define BAR_X	140
+#define BAR_W	800
+#define BAR_H	24
+
+/* fill the bar's first x25 pixels with w16 */
+.macro fill
+	bl	tramp_fill
 .endm
 
-/* a square: x14 = first pixel, x15 = first strip line, w16 = colour, x21 = width; 16 lines */
+/* one more MiB done: x24 += 1, fill x24 * BAR_W / x23 pixels white */
+.macro step
+	add	x24, x24, #1
+	mov	x25, #BAR_W
+	mul	x25, x24, x25
+	udiv	x25, x25, x23
+	mov	w16, #-1
+	fill
+.endm
+
+/* a square: x14 = first pixel, x15 = line relative to x4, w16 = colour, x21 = width; 16 lines */
 .macro square
 	bl	tramp_square
 .endm
@@ -169,8 +173,13 @@ chain_tramp:
 	mov	x5, x0
 	mov	x6, x1
 	mov	x7, x2
-	band	0x00c0, 0xff00		/* blue */
-	mov	x13, #0			/* MiB done */
+	add	x23, x2, #0x100, lsl #12	/* steps: 2 x MiB (copy, then check), rounded up */
+	sub	x23, x23, #1
+	lsr	x23, x23, #20
+	lsl	x23, x23, #1
+	cbnz	x23, 9f
+	mov	x23, #1
+9:	mov	x24, #0
 10:	mov	x12, #0x20000		/* 8-byte words in 1 MiB */
 11:	cbz	x2, 12f
 	ldr	x8, [x1], #8
@@ -178,22 +187,13 @@ chain_tramp:
 	sub	x2, x2, #8
 	subs	x12, x12, #1
 	b.ne	11b
-	mov	x14, #16
-	mul	x14, x13, x14
-	add	x14, x14, #24
-	mov	x15, #16
-	movz	w16, #0xff00
-	movk	w16, #0xffff, lsl #16	/* yellow */
-	mov	x21, #12
-	square
-	add	x13, x13, #1
+	step
 	b	10b
 12:	dsb	sy
 	/* check: every word of the destination equals the source */
 	mov	x0, x5
 	mov	x1, x6
 	mov	x2, x7
-	mov	x13, #0
 20:	mov	x12, #0x20000
 21:	cbz	x2, 23f
 	ldr	x8, [x0], #8
@@ -203,20 +203,17 @@ chain_tramp:
 	b.ne	22f
 	subs	x12, x12, #1
 	b.ne	21b
-	mov	x14, #16
-	mul	x14, x13, x14
-	add	x14, x14, #24
-	mov	x15, #40
-	movz	w16, #0xffff
-	movk	w16, #0xff00, lsl #16	/* cyan */
-	mov	x21, #12
-	square
-	add	x13, x13, #1
+	step
 	b	20b
-22:	band	0x0000, 0xffc0		/* red: stop */
+22:	mov	x25, #BAR_W		/* red: stop */
+	movz	w16, #0x0000
+	movk	w16, #0xffd0, lsl #16
+	fill
 24:	wfe
 	b	24b
-23:	band	0xc000, 0xff00		/* green */
+23:	mov	x25, #BAR_W
+	mov	w16, #-1
+	fill
 	dsb	sy
 	ic	iallu
 	dsb	sy
@@ -226,6 +223,24 @@ chain_tramp:
 	mov	x2, xzr
 	mov	x3, xzr
 	br	x5
+
+tramp_fill:
+	cbz	x4, 63f
+	cbz	x25, 63f
+	mov	x18, #0
+61:	cmp	x18, #BAR_H
+	b.ge	63f
+	mov	x20, #4320
+	mul	x19, x18, x20
+	add	x19, x19, x4
+	add	x19, x19, #(BAR_X * 4)
+	mov	x20, x25
+62:	str	w16, [x19], #4
+	subs	x20, x20, #1
+	b.ne	62b
+	add	x18, x18, #1
+	b	61b
+63:	ret
 
 tramp_square:
 	cbz	x4, 33f
@@ -269,18 +284,21 @@ tramp_bits:
 	ret
 
 tramp_exc:
-	band	0x00c0, 0xffc0		/* magenta */
+	mov	x25, #BAR_W		/* magenta */
+	movz	w16, #0x00c0
+	movk	w16, #0xffc0, lsl #16
+	fill
 	mrs	x11, esr_el1
 	mov	x12, #32
-	mov	x15, #80
+	mov	x15, #-100
 	bl	tramp_bits
 	mrs	x11, far_el1
 	mov	x12, #40
-	mov	x15, #104
+	mov	x15, #-76
 	bl	tramp_bits
 	mrs	x11, elr_el1
 	mov	x12, #40
-	mov	x15, #128
+	mov	x15, #-52
 	bl	tramp_bits
 51:	wfe
 	b	51b
