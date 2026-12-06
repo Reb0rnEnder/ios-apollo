@@ -194,3 +194,29 @@ index fecc80c4..e5941cf1 100644
  LEXT(SleepToken)
  	.space	(stSize_NUM),0
  #endif
+diff --git a/osfmk/arm64/amcc_rorgn_ppl_amcc.c b/osfmk/arm64/amcc_rorgn_ppl_amcc.c
+new file mode 100644
+--- /dev/null
++++ b/osfmk/arm64/amcc_rorgn_ppl_amcc.c
+@@ -0,0 +1,8 @@
++/*
++ * sweet: xnu-10063's files.arm64 builds this for nos_arm_asm config_pmap_ppl,
++ * but the source only ships in Apple's closed per-SoC library (AMCC / CTRR3
++ * read-only region lockdown). Not used on SWEET (no KERNEL_INTEGRITY_KTRR/CTRR).
++ */
++#include <stdint.h>
++
++static const uint8_t sweet_no_amcc_rorgn_amcc __attribute__((unused)) = 0;
+diff --git a/osfmk/arm64/amcc_rorgn_ppl_ctrr3.c b/osfmk/arm64/amcc_rorgn_ppl_ctrr3.c
+new file mode 100644
+--- /dev/null
++++ b/osfmk/arm64/amcc_rorgn_ppl_ctrr3.c
+@@ -0,0 +1,8 @@
++/*
++ * sweet: xnu-10063's files.arm64 builds this for nos_arm_asm config_pmap_ppl,
++ * but the source only ships in Apple's closed per-SoC library (AMCC / CTRR3
++ * read-only region lockdown). Not used on SWEET (no KERNEL_INTEGRITY_KTRR/CTRR).
++ */
++#include <stdint.h>
++
++static const uint8_t sweet_no_amcc_rorgn_ctrr3 __attribute__((unused)) = 0;
