@@ -79,7 +79,16 @@
 #define D_TX		0x1400		/* 512 */
 #define D_SIZE		0x2000
 
-static uint8_t dma[D_SIZE] __attribute__((aligned(4096)));
+/*
+ * The controller's DMA area (event buffer, TRBs, data): fixed RAM above 4 GiB, as xnu 0073 used (its
+ * kernel memory). The shim's own .bss sits near 0xA0080000, where ABL loads it: in the 0xA0000000 area
+ * that already misbehaved (CPU writes at 0xA2300000+ froze, Linux needed 64 MiB reserved there), and
+ * with the buffer there usb_init froze at "event buffer + endpoint 0" (2026-12-06). Nothing else uses
+ * 0x180000000 before the next kernel runs (xnu's phys_base is 0x100000000; usb_stop() comes first).
+ * A constant, not a pointer variable: no relocation.
+ */
+#define USB_DMA_PA	0x180000000UL
+#define dma		((uint8_t *)USB_DMA_PA)
 
 static struct {
 	int up, configured, tx_busy, dtr;
@@ -125,12 +134,24 @@ static void delay_us(unsigned us)
 	while (t - t0 < f / 1000000 * us);
 }
 
+void usb_trace(const char *step) __attribute__((weak));
+static int epcmd_traced;
+
 static int epcmd(unsigned ep, uint32_t cmd, uint32_t p0, uint32_t p1, uint32_t p2)
 {
+	int t = usb_trace && !epcmd_traced++;	/* the first command, step by step (which access hangs) */
+	if (t) usb_trace("epcmd: read DEPCMD(0)");
+	if (t) (void)dr(DEPCMD(ep));
+	if (t) usb_trace("epcmd: write PAR0");
 	dw(DEPCMDPAR0(ep), p0);
+	if (t) usb_trace("epcmd: write PAR1, PAR2");
 	dw(DEPCMDPAR1(ep), p1);
 	dw(DEPCMDPAR2(ep), p2);
+	if (t) usb_trace("epcmd: write DEPCMD (start)");
 	dw(DEPCMD(ep), cmd | CMD_ACT);
+	if (t) usb_trace("epcmd: polling (after 20 ms)");
+	/* a command that can finish does so well within this: the first read then does not wait on it */
+	delay_us(20000);
 	for (int i = 0; i < 1000; i++) {
 		uint32_t v = dr(DEPCMD(ep));
 		if (!(v & CMD_ACT))
@@ -387,29 +408,100 @@ static void event(uint32_t ev)
 
 /* ---- interface ---- */
 
+/* menu.c shows each step when built with MENU_USB_TRACE (which step takes the phone down). Weak: optional. */
+static void trace(const char *step)
+{
+	if (usb_trace)
+		usb_trace(step);
+}
+
+/* "name xxxxxxxx" pairs into out (the register dump of the trace build) */
+static void hexpairs(char *out, const char *const *names, const uint32_t *v, int n)
+{
+	static const char hx[] = "0123456789abcdef";
+	int k = 0;
+	for (int i = 0; i < n; i++) {
+		for (const char *c = names[i]; *c; c++)
+			out[k++] = *c;
+		out[k++] = ' ';
+		for (int d = 7; d >= 0; d--)
+			out[k++] = hx[(v[i] >> (4 * d)) & 0xf];
+		out[k++] = ' ';
+	}
+	out[k ? k - 1 : 0] = 0;
+}
+
+/* The registers that say why an access may hang: GCC's USB CBCRs (always readable) and the DWC3 state. */
+static void dump(void)
+{
+	if (!usb_trace)
+		return;
+	char line[96];
+	const char *n1[4], *n2[4], *n3[4], *n4[4];
+	uint32_t v[4];
+	/* names set at run time (no pointer tables in the image) */
+	n1[0] = "f010"; n1[1] = "f014"; n1[2] = "f018"; n1[3] = "f01c";
+	for (int i = 0; i < 4; i++) v[i] = rd(0x0010f010UL + 4 * i);
+	hexpairs(line, n1, v, 4); trace(line);
+	n2[0] = "f04c"; n2[1] = "f050"; n2[2] = "f054"; n2[3] = "f058";
+	for (int i = 0; i < 4; i++) v[i] = rd(0x0010f04cUL + 4 * i);
+	hexpairs(line, n2, v, 4); trace(line);
+	n3[0] = "f05c"; n3[1] = "f07c"; n3[2] = "f080"; n3[3] = "gdsc";
+	v[0] = rd(0x0010f05cUL); v[1] = rd(0x0010f07cUL); v[2] = rd(0x0010f080UL); v[3] = rd(GCC_USB30_PRIM_GDSCR);
+	hexpairs(line, n3, v, 4); trace(line);
+	n4[0] = "id"; n4[1] = "gsts"; n4[2] = "u2phy"; n4[3] = "u3pipe";
+	v[0] = dr(0xc120); v[1] = dr(0xc118); v[2] = dr(0xc200); v[3] = dr(0xc2c0);
+	hexpairs(line, n4, v, 4); trace(line);
+	n4[0] = "dcfg"; n4[1] = "dctl"; n4[2] = "dsts"; n4[3] = "gctl";
+	v[0] = dr(DCFG); v[1] = dr(DCTL); v[2] = dr(DSTS); v[3] = dr(GCTL);
+	hexpairs(line, n4, v, 4); trace(line);
+	n4[0] = "guctl1"; n4[1] = "ver"; n4[2] = "guctl"; n4[3] = "gsbus0";
+	v[0] = dr(0xc11c); v[1] = dr(0xc1a0); v[2] = dr(0xc12c); v[3] = dr(0xc100);
+	hexpairs(line, n4, v, 4); trace(line);
+	n4[0] = "evlo"; n4[1] = "evhi"; n4[2] = "evsz"; n4[3] = "evcnt";
+	v[0] = dr(GEVNTADRLO); v[1] = dr(GEVNTADRHI); v[2] = dr(GEVNTSIZ); v[3] = dr(GEVNTCOUNT);
+	hexpairs(line, n4, v, 4); trace(line);
+}
+
 const char *usb_init(void)
 {
+	trace("USB: reading power domain + clocks");
 	if (!(rd(GCC_USB30_PRIM_GDSCR) & (1u << 31)))
 		return "off (power domain down: no fastboot before this boot)";
 	if (rd(GCC_USB30_PRIM_MASTER) & (1u << 31))
 		return "off (controller clock gated)";
 	if (rd(GCC_CFG_NOC_USB3_AXI) & (1u << 31))
 		return "off (bus clock 0x10f07c reads gated)";
+	trace("USB: reading the controller (GCTL)");
 	if ((dr(GCTL) >> 12 & 3) != 2)
 		return "off (controller not in device mode)";
 
+	trace("USB: stopping ABL's session");
 	dw(DCTL, dr(DCTL) & ~DCTL_RUN_STOP);
 	for (int i = 0; i < 100 && !(dr(DSTS) & DSTS_HALTED); i++)
 		delay_us(1000);
-	dw(DCTL, DCTL_CSFTRST);
 	int i;
+#ifdef USB_SOFT_RESET
+	/*
+	 * Not by default: on apollo's DWC_usb31 1.80a the first endpoint command after this reset never
+	 * completes and reading DEPCMD then stalls the CPU for good (2026-12-06, every clock on, GUCTL1
+	 * bit 26 set: no change). The device soft reset also resets the PHY interface there; ABL's
+	 * setup (which just ran fastboot) is kept instead and only the device state is replaced.
+	 */
+	trace("USB: soft reset");
+	dw(DCTL, DCTL_CSFTRST);
 	for (i = 0; i < 500 && (dr(DCTL) & DCTL_CSFTRST); i++)
 		delay_us(1000);
 	if (dr(DCTL) & DCTL_CSFTRST)
 		return "off (soft reset stuck)";
+#else
+	trace("USB: no soft reset (ABL's PHY setup kept)");
+#endif
 
+	trace("USB: clearing the DMA area at 0x180000000");
 	for (unsigned k = 0; k < D_SIZE; k++)
 		dma[k] = 0;
+	trace("USB: event buffer");
 	dw(GEVNTADRLO, (uint32_t)pa(D_EVT));
 	dw(GEVNTADRHI, (uint32_t)(pa(D_EVT) >> 32));
 	dw(GEVNTSIZ, (1u << 31) | D_EVT_SIZE);		/* interrupt masked: polled */
@@ -418,6 +510,22 @@ const char *usb_init(void)
 	dw(DCFG, dr(DCFG) & ~(7u | (0x7fu << 3)));	/* high speed, address 0 */
 	dw(DEVTEN, 0x7);				/* disconnect, reset, connect done */
 
+	dump();
+	/* Databook / Linux dwc3: endpoint commands need the PHY awake: clear the USB2 PHY's suspend and
+	 * sleep enables and the USB3 PIPE suspend (as dwc3_send_gadget_ep_cmd / dwc3_phy_setup). */
+	trace("USB: PHY suspend off");
+	dw(0xc200, dr(0xc200) & ~((1u << 6) | (1u << 8)));
+	dw(0xc2c0, dr(0xc2c0) & ~(1u << 17));
+	/*
+	 * apollo's DWC_usb31 (GSNPSID "3110"; sweet had a DWC3) hung on the first DEPCMD read after a
+	 * command started, and GUSB3PIPECTL ignored a write: the USB3 PHY / PIPE clock is down after ABL.
+	 * We only run high speed: GUCTL1.DEV_FORCE_20_CLK_FOR_30_CLK clocks the device logic from the USB2
+	 * PHY instead (Linux dwc3_core_init sets it when maximum-speed is high/full speed).
+	 */
+	trace("USB: GUCTL1 force the USB2 clock");
+	dw(0xc11c, dr(0xc11c) | (1u << 26));
+	dump();
+	trace("USB: endpoint 0 commands");
 	if (epcmd(0, CMD_DEPSTARTCFG, 0, 0, 0) ||
 	    epcmd(0, CMD_SETEPCONFIG, 512u << 3, (1u << 8) | (1u << 10), 0) ||
 	    epcmd(0, CMD_SETTRANSFRESOURCE, 1, 0, 0) ||
@@ -426,6 +534,7 @@ const char *usb_init(void)
 		return "off (endpoint 0 setup failed)";
 	dw(DALEPENA, 0x3);
 	start_setup();
+	trace("USB: run (the PC should see the port now)");
 	dw(DCTL, dr(DCTL) | DCTL_RUN_STOP);
 	for (i = 0; i < 100 && (dr(DSTS) & DSTS_HALTED); i++)
 		delay_us(1000);

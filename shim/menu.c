@@ -440,6 +440,19 @@ static void countdown(int entry, unsigned s)
 	md_hint(line);
 }
 
+#ifdef MENU_USB_TRACE
+/* usb.c: each step of the USB bring-up on screen, held 0.5 s (a reset then shows where) */
+void usb_trace(const char *step)
+{
+	static int r;		/* lines kept under the box, small font: one photo shows them all */
+	con_small(1);
+	con_row(29 + r++);
+	con_str("usb", step);
+	con_small(0);
+	sleep_ms(300);
+}
+#endif
+
 static const char *usb_state;	/* set at run time: an initialised pointer would be an absolute relocation */
 static int usb_up;
 
