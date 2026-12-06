@@ -33,5 +33,7 @@ void con_big(int y, const char *s, int scale, uint32_t fg);
 void con_row(int r);
 /* 1: a smaller font (scale 2) for the following lines, 0: back to normal */
 void con_small(int on);
+/* s at text row r from column col, each cell on bg (no full-width band; current scale) */
+void con_text(int r, int col, const char *s, uint32_t fg, uint32_t bg);
 /* a filled rectangle in pixels */
 void con_rect(int x, int y, int w, int h, uint32_t c);

@@ -138,6 +138,16 @@ void con_bar(int r, int col, const char *s, uint32_t fg, uint32_t bg)
 	row = saved;
 }
 
+void con_text(int r, int col, const char *s, uint32_t fg, uint32_t bg)
+{
+	int saved = row;
+	row = r;
+	draw_bg = bg;
+	put_str(col, s, fg);
+	draw_bg = con_bg;
+	row = saved;
+}
+
 int con_cols(void)
 {
 	return (FB_W - 2 * MARGIN) / CH_W;

@@ -22,6 +22,7 @@
 #include "usb.h"
 #include "loader.h"
 #include "menu.h"
+#include "menu_draw.h"
 #include "ufs.h"
 
 struct dualboot {
@@ -372,14 +373,9 @@ static const char *boot_ios(uintptr_t db_pa)
 
 /* ---- menu ---- */
 
-#define ROW_TITLE	2
-#define ROW_FIRST	6
-#define ROW_STEP	2
-#define ROW_HINT	(ROW_FIRST + ROW_STEP * E_COUNT + 2)
-#define ROW_STATUS	(ROW_HINT + 3)
 
 /* Characters, not pointers: the image has no relocation pass (shim/build.sh refuses ABS64). */
-static const char names[E_COUNT][12] = { "Android", "iOS", "Recovery", "Fastboot", "Reboot", "Power off" };
+static const char names[E_COUNT][MD_NAME_LEN] = { "Android", "iOS", "Recovery", "Fastboot", "Reboot", "Power off" };
 
 static const char *name(int entry)
 {
@@ -388,31 +384,29 @@ static const char *name(int entry)
 
 static void draw_entries(int sel)
 {
-	for (int i = 0; i < E_COUNT; i++)
-		con_bar(ROW_FIRST + ROW_STEP * i, 2, name(i), WHITE, i == sel ? SELECT : BLACK);
+	md_entries(names, E_COUNT, sel);
 }
 
 static void status(const char *s, uint32_t fg)
 {
-	con_bar(ROW_STATUS, 0, s, fg, BLACK);
+	md_status(s, fg);
 }
 
 static void countdown(int entry, unsigned s)
 {
-	char line[40];
+	char line[64];
 	int n = 0;
 	for (const char *p = name(entry); *p && n < 20; p++)
 		line[n++] = *p;
-	const char *in = " in ";
-	while (*in)
-		line[n++] = *in++;
+	for (const char *p = " starts in "; *p; p++)
+		line[n++] = *p;
 	if (s >= 10)
 		line[n++] = '0' + (s / 10) % 10;
 	line[n++] = '0' + s % 10;
-	line[n++] = ' ';
-	line[n++] = 's';
+	for (const char *p = " s."; *p; p++)
+		line[n++] = *p;
 	line[n] = 0;
-	con_bar(ROW_HINT + 1, 0, line, GREY, BLACK);
+	md_hint(line);
 }
 
 static const char *usb_state;	/* set at run time: an initialised pointer would be an absolute relocation */
@@ -420,15 +414,7 @@ static int usb_up;
 
 static void draw_all(int sel, const char *why_keys)
 {
-	con_small(0);
-	con_clear(BLACK);
-	con_bar(ROW_TITLE, 0, "apollo dual boot", WHITE, BLACK);
-	draw_entries(sel);
-	con_bar(ROW_HINT, 0, why_keys ? why_keys : "Vol +/-: move   Power: select", GREY, BLACK);
-	con_small(1);
-	con_bar(ROW_STATUS * 3 / 2 + 4, 0, "USB serial:", GREY, BLACK);
-	con_bar(ROW_STATUS * 3 / 2 + 6, 0, usb_state ? usb_state : "off", GREY, BLACK);
-	con_small(0);
+	md_screen(names, E_COUNT, sel, why_keys, usb_state);
 }
 
 /* Restart with a reason for ABL (recovery / fastboot), as `reboot recovery|bootloader` does. */
@@ -590,7 +576,7 @@ void menu_main(uintptr_t fdt, uintptr_t db_pa)
 		int conn = usb_connected();
 		if (conn && counting) {		/* a PC has the port open: it decides, no countdown */
 			counting = 0;
-			con_bar(ROW_HINT + 1, 0, "serial port open: waiting for a command", GREY, BLACK);
+			md_hint("serial port open: waiting for a command");
 		}
 		if (conn && !was_connected)
 			serial_list(sel, counting, shown);
@@ -600,7 +586,7 @@ void menu_main(uintptr_t fdt, uintptr_t db_pa)
 			int e = entry_of(cmd);
 			if (counting && cmd[0] != 'l') {	/* anything but "list" stops the countdown */
 				counting = 0;
-				con_bar(ROW_HINT + 1, 0, "", GREY, BLACK);
+				md_hint("");
 			}
 			if (e >= 0) {
 				sel = e;
@@ -633,7 +619,7 @@ void menu_main(uintptr_t fdt, uintptr_t db_pa)
 		prev = now;
 		if (pressed && counting) {
 			counting = 0;
-			con_bar(ROW_HINT + 1, 0, "", GREY, BLACK);
+			md_hint("");
 		}
 		if (pressed & KEY_UP) {
 			sel = (sel + E_COUNT - 1) % E_COUNT;

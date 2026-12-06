@@ -1,0 +1,123 @@
+/*
+ * The boot menu screen (GRUB style). Only the console's drawing calls: shim/host_test.c renders it on
+ * the PC. No pointer tables or initialised pointers (the shim has no relocation pass).
+ *
+ *                 apollo                    big, as "Android"/"iOS" on the hand-over screens
+ *                dual boot
+ *   +---------------------------------------+
+ *   |                                       |
+ *   | * Android                             |  highlighted: black on white
+ *   |   iOS                                 |
+ *   |   ...                                 |
+ *   |                                       |
+ *   +---------------------------------------+
+ *     The highlighted entry starts in 5 s.
+ *     (status)
+ *
+ *     Vol +/-  move the highlight             key guide at the bottom
+ *     Power    start the highlighted entry
+ *     USB serial: ...
+ */
+#include "menu_draw.h"
+#include "console.h"
+
+#define LIGHT		0xffc0c0c0U	/* box and normal entries */
+#define DIM		0xff707070U	/* guide, serial state */
+
+#define TITLE_Y		280		/* "apollo", scale 8 (as handover()) */
+#define TITLE_SCALE	8
+#define SUB_Y		440
+#define BOX_ROW		12		/* text rows at scale 3: 24 + 48 * row */
+#define BOX_COL		1
+#define BOX_IN		39		/* inner width in characters */
+#define ENTRY_ROW	(BOX_ROW + 2)
+#define HINT_Y		(24 + 48 * (ENTRY_ROW + 8) + 40)
+#define STATUS_Y	(HINT_Y + 56)
+#define GUIDE_Y		1980
+#define USB_Y		2200
+#define LINE_H		40		/* a centred line at scale 2 (32 px) with room */
+
+static int len(const char *s)
+{
+	int n = 0;
+	while (s[n])
+		n++;
+	return n;
+}
+
+/* s centred at pixel line y on a cleared band: scale 2, or 1 when it would not fit */
+static void center(int y, const char *s, uint32_t fg)
+{
+	con_rect(0, y - 4, FB_W, LINE_H, BLACK);
+	int sc = len(s) * 16 <= FB_W - 32 ? 2 : 1;
+	con_big(y + (sc == 1 ? 8 : 0), s, sc, fg);
+}
+
+static void box_line(int r, char edge, char fill)
+{
+	char line[BOX_IN + 3];
+	line[0] = edge;
+	for (int i = 1; i <= BOX_IN; i++)
+		line[i] = fill;
+	line[BOX_IN + 1] = edge;
+	line[BOX_IN + 2] = 0;
+	con_text(r, BOX_COL, line, LIGHT, BLACK);
+}
+
+void md_entries(const char (*names)[MD_NAME_LEN], int n, int sel)
+{
+	con_small(0);
+	for (int e = 0; e < n; e++) {
+		char line[BOX_IN + 1];
+		int k = 0;
+		line[k++] = ' ';
+		line[k++] = e == sel ? '*' : ' ';
+		line[k++] = ' ';
+		for (const char *c = names[e]; *c && k < BOX_IN; c++)
+			line[k++] = *c;
+		while (k < BOX_IN)
+			line[k++] = ' ';
+		line[k] = 0;
+		con_text(ENTRY_ROW + e, BOX_COL + 1, line, e == sel ? BLACK : LIGHT, e == sel ? WHITE : BLACK);
+	}
+}
+
+void md_hint(const char *s)
+{
+	center(HINT_Y, s, LIGHT);
+}
+
+void md_status(const char *s, uint32_t fg)
+{
+	center(STATUS_Y, s, fg);
+}
+
+void md_screen(const char (*names)[MD_NAME_LEN], int n, int sel, const char *keys_note, const char *usb_state)
+{
+	con_small(0);
+	con_clear(BLACK);
+	con_big(TITLE_Y, "apollo", TITLE_SCALE, WHITE);
+	con_big(SUB_Y, "dual boot", 3, DIM);
+
+	box_line(BOX_ROW, '+', '-');
+	for (int r = BOX_ROW + 1; r < ENTRY_ROW + n + 1; r++)
+		box_line(r, '|', ' ');
+	box_line(ENTRY_ROW + n + 1, '+', '-');
+	md_entries(names, n, sel);
+
+	if (keys_note) {
+		center(GUIDE_Y, keys_note, RED);
+	} else {
+		center(GUIDE_Y, "Vol +/-   move the highlight        ", DIM);
+		center(GUIDE_Y + LINE_H, "Power     start the highlighted entry", DIM);
+		center(GUIDE_Y + 2 * LINE_H, "any key   stop the countdown         ", DIM);
+	}
+	char u[72];
+	int k = 0;
+	for (const char *c = "USB serial: "; *c; c++)
+		u[k++] = *c;
+	for (const char *c = usb_state ? usb_state : "off"; *c && k < 71; c++)
+		u[k++] = *c;
+	u[k] = 0;
+	center(USB_Y, u, DIM);
+}
