@@ -34,13 +34,18 @@
 # img2simg (android-sdk-libsparse-utils), fastboot, adb, about 40 GB free.
 set -euo pipefail
 
-device=iPhone10,3
-build=20H392
+# Another OS: SWEET_DEVICE, SWEET_BUILD, SWEET_VERSION (for sweet-root-tweaks.py), SWEET_ROOT_SIZE, SWEET_ROOT_NAME,
+# IPSW_URL, e.g. the iPadOS 17 port: SWEET_DEVICE=iPad7,1 SWEET_BUILD=21H461 SWEET_VERSION=17.7.11 SWEET_ROOT_SIZE=19G
+# SWEET_ROOT_NAME=ipados17-root (iosroot is 20 GiB; the kernel's console log ring takes its last 4 MiB).
+device=${SWEET_DEVICE:-iPhone10,3}
+build=${SWEET_BUILD:-20H392}
+export SWEET_BUILD=$build SWEET_VERSION=${SWEET_VERSION:-16.7.16}
+root_size=${SWEET_ROOT_SIZE:-16G}
 here=$(cd "$(dirname "$0")/.." && pwd)
 ipswdir=$here/research/ipsw/${device/,/_}-$build
 out=$here/research/ios-root
-img=$out/ios16-root.img
-simg=$out/ios16-root.simg
+img=$out/${SWEET_ROOT_NAME:-ios16-root}.img
+simg=$out/${SWEET_ROOT_NAME:-ios16-root}.simg
 mnt=/mnt/iosroot
 reuse=${SWEET_REUSE:-}
 oslog=${SWEET_OSLOG:-}
@@ -150,7 +155,7 @@ done
 
 # --- 2. the root
 step 2 "building ${img#"$here"/} from them (tools/mkiosroot.sh)"
-"$here/tools/mkiosroot.sh" "$ipswdir/$os_dmg" "$ipswdir/$sysos_dmg" "$ipswdir/$appos_dmg" "$img" 16G ||
+"$here/tools/mkiosroot.sh" "$ipswdir/$os_dmg" "$ipswdir/$sysos_dmg" "$ipswdir/$appos_dmg" "$img" "$root_size" ||
 	die "building the root failed (its output is above)"
 fi
 
@@ -160,7 +165,7 @@ sudo fsck.hfsplus -fy "$img" >/dev/null 2>&1 || true
 sudo mkdir -p "$mnt"
 sudo mount -t hfsplus -o loop,force "$img" "$mnt" || die "could not mount $img (is the hfsplus kernel module there? sudo modprobe hfsplus)"
 [ -f "$mnt/System/Library/xpc/launchd.plist" ] || die "$img does not look like an iOS root (no launchd.plist)"
-sudo python3 "$here/tools/sweet-root-tweaks.py" $oslog "$mnt"
+sudo SWEET_BUILD="$SWEET_BUILD" SWEET_VERSION="$SWEET_VERSION" python3 "$here/tools/sweet-root-tweaks.py" $oslog "$mnt"
 sudo "$here/tools/sweet-root-install.sh" "$mnt" "${programs[@]}"
 sync
 sudo umount "$mnt"
