@@ -44,7 +44,7 @@ product name "apollo boot menu"). It shows the menu, mirrors the log lines (the 
 screen's log too), and takes commands, one per line:
 
     0-5 or a name     start that entry (android, ios, recovery, fastboot, reboot, off)
-    stop              stop the countdown
+    stop              stop the countdown (opening the port already stops it)
     list              show the menu again (does not stop the countdown)
 
 `tools/menu-serial.sh [command|watch]` finds the port, sends the command and prints the answer.

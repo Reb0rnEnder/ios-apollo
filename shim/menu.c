@@ -588,6 +588,10 @@ void menu_main(uintptr_t fdt, uintptr_t db_pa)
 		/* the serial port */
 		usb_poll();
 		int conn = usb_connected();
+		if (conn && counting) {		/* a PC has the port open: it decides, no countdown */
+			counting = 0;
+			con_bar(ROW_HINT + 1, 0, "serial port open: waiting for a command", GREY, BLACK);
+		}
 		if (conn && !was_connected)
 			serial_list(sel, counting, shown);
 		was_connected = conn;
