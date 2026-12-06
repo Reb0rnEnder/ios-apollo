@@ -17,6 +17,14 @@ static uint32_t con_bg, draw_bg;
 uint32_t con_label = YELLOW;	/* the colour of labels (con_str, con_hex, con_hex2) */
 static int row;
 
+/* usb.c: the same lines on the serial port. Weak: the host render (host_test) has none. */
+void con_mirror(const char *label, const char *text) __attribute__((weak));
+static void mirror(const char *label, const char *text)
+{
+	if (con_mirror)
+		con_mirror(label, text);
+}
+
 void con_clear(uint32_t bg)
 {
 	for (int y = 0; y < FB_H; y++) {
@@ -73,6 +81,7 @@ void con_str(const char *label, const char *s)
 	put_str(0, label, con_label);
 	put_str(LABEL_COLS, s, WHITE);
 	row++;
+	mirror(label, s);
 }
 
 void con_hex(const char *label, uint64_t v)
@@ -84,18 +93,30 @@ void con_hex(const char *label, uint64_t v)
 
 void con_hex2(const char *label, const char *a, uint32_t va, const char *b, uint32_t vb)
 {
-	char buf[9];
+	char buf[9], text[64];
+	int n = 0;
 	int col = put_str(0, label, con_label);
 	col = col < LABEL_COLS ? LABEL_COLS : col + 1;
 	col = put_str(col, a, con_label);
 	fmt_hex(buf, va, 8);
 	col = put_str(col, buf, WHITE);
+	for (const char *p = a; *p && n < 20; p++)
+		text[n++] = *p;
+	for (int i = 0; i < 8; i++)
+		text[n++] = buf[i];
 	if (b) {
 		col = put_str(col + 1, b, con_label);
+		text[n++] = ' ';
+		for (const char *p = b; *p && n < 40; p++)
+			text[n++] = *p;
 		fmt_hex(buf, vb, 8);
 		put_str(col, buf, WHITE);
+		for (int i = 0; i < 8; i++)
+			text[n++] = buf[i];
 	}
+	text[n] = 0;
 	row++;
+	mirror(label, text);
 }
 
 /* One whole-width band at text row r in colour bg, with s from column col (menu lines). */

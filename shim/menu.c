@@ -19,6 +19,7 @@
 #include "console.h"
 #include "fdt.h"
 #include "keys.h"
+#include "usb.h"
 #include "loader.h"
 #include "menu.h"
 #include "ufs.h"
@@ -111,6 +112,15 @@ static uint64_t rd64(uint64_t a)
 	return *(volatile uint64_t *)a;
 }
 
+/* Wait ms, serving the USB serial port meanwhile. */
+static void wait_ms(unsigned ms)
+{
+	for (unsigned i = 0; i < ms; i++) {
+		usb_poll();
+		sleep_ms(1);
+	}
+}
+
 /* ---- Android ---- */
 
 /* Verbose: go on after 2 s (1), or back to the menu (0) when a volume key is pressed meanwhile. */
@@ -125,7 +135,7 @@ static int confirm(void)
 			if (pressed & (KEY_UP | KEY_DOWN))
 				return 0;
 		}
-		sleep_ms(20);
+		wait_ms(20);
 	}
 	return 1;
 }
@@ -292,6 +302,7 @@ static const char *boot_android(uintptr_t fdt, uintptr_t db_pa)
 	con_hex("tramp", tramp_pa);
 	con_str("mode", fdt_chosen_contains(fdt, "bootargs", "androidboot.mode=charger") ? "charger" : "normal");
 	con_str("", "copying the kernel, checking it, starting Linux");
+	usb_stop();	/* its DMA area is in this image, which the kernel copy overwrites */
 	/* The copy-and-jump code to spare memory, then off we go; this image is overwritten. */
 	volatile uint32_t *td = (volatile uint32_t *)tramp_pa;
 	for (uint64_t i = 0; i < tramp_len / 4; i++)
@@ -404,6 +415,9 @@ static void countdown(int entry, unsigned s)
 	con_bar(ROW_HINT + 1, 0, line, GREY, BLACK);
 }
 
+static const char *usb_state;	/* set at run time: an initialised pointer would be an absolute relocation */
+static int usb_up;
+
 static void draw_all(int sel, const char *why_keys)
 {
 	con_small(0);
@@ -411,6 +425,10 @@ static void draw_all(int sel, const char *why_keys)
 	con_bar(ROW_TITLE, 0, "apollo dual boot", WHITE, BLACK);
 	draw_entries(sel);
 	con_bar(ROW_HINT, 0, why_keys ? why_keys : "Vol +/-: move   Power: select", GREY, BLACK);
+	con_small(1);
+	con_bar(ROW_STATUS * 3 / 2 + 4, 0, "USB serial:", GREY, BLACK);
+	con_bar(ROW_STATUS * 3 / 2 + 6, 0, usb_state ? usb_state : "off", GREY, BLACK);
+	con_small(0);
 }
 
 /* Restart with a reason for ABL (recovery / fastboot), as `reboot recovery|bootloader` does. */
@@ -427,6 +445,7 @@ static const char *reboot_to(uint8_t reason, uint32_t imem)
 		return "PON spare not writable: hold a key at power-on instead";
 	if (!pmic_read(PON_PPID, PON_SOFT_RB_SPARE, &back) || back != v)
 		return "PON spare read back differs";
+	usb_stop();
 	*(volatile uint32_t *)IMEM_RESTART_REASON = imem;
 	__asm__ volatile("dsb sy" ::: "memory");
 	psci(PSCI_SYSTEM_RESET);
@@ -445,9 +464,11 @@ static const char *run(int entry, uintptr_t fdt, uintptr_t db)
 	case E_FASTBOOT:
 		return reboot_to(2, 0x77665500);
 	case E_REBOOT:
+		usb_stop();
 		psci(PSCI_SYSTEM_RESET);
 		return "reset refused";
 	default:
+		usb_stop();
 		psci(PSCI_SYSTEM_OFF);
 		return "power off refused";
 	}
@@ -460,6 +481,63 @@ int menu_is_container(uintptr_t at)
 		if (((volatile const char *)at)[i] != want[i])
 			return 0;
 	return ((const struct dualboot *)at)->version == 1;
+}
+
+/* ---- the serial port: a line per command ---- */
+
+static char lower(char c)
+{
+	return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c;
+}
+
+/* An entry by number (0-5) or by name (case ignored, spaces ignored: "poweroff", "power off", "off"). */
+static int entry_of(const char *cmd)
+{
+	if (cmd[0] >= '0' && cmd[0] < '0' + E_COUNT && !cmd[1])
+		return cmd[0] - '0';
+	for (int e = 0; e < E_COUNT; e++) {
+		const char *a = names[e], *b = cmd;
+		for (;;) {
+			while (*a == ' ')
+				a++;
+			while (*b == ' ')
+				b++;
+			if (!*a || !*b || lower(*a) != lower(*b))
+				break;
+			a++, b++;
+		}
+		if (!*a && !*b)
+			return e;
+	}
+	if ((cmd[0] == 'o' || cmd[0] == 'O') && (cmd[1] == 'f' || cmd[1] == 'F') && (cmd[2] == 'f' || cmd[2] == 'F') && !cmd[3])
+		return E_OFF;
+	return -1;
+}
+
+static void serial_list(int sel, int counting, unsigned left)
+{
+	char line[40];
+	usb_write("\napollo dual boot\n");
+	for (int e = 0; e < E_COUNT; e++) {
+		int n = 0;
+		line[n++] = e == sel ? '>' : ' ';
+		line[n++] = ' ';
+		line[n++] = (char)('0' + e);
+		line[n++] = ' ';
+		for (const char *c = names[e]; *c; c++)
+			line[n++] = *c;
+		line[n++] = '\n';
+		line[n] = 0;
+		usb_write(line);
+	}
+	if (counting) {
+		char t[] = "starting the selected entry in N s (stop: wait)\n";
+		for (char *c = t; *c; c++)
+			if (*c == 'N')
+				*c = (char)('0' + (left > 9 ? 9 : left));
+		usb_write(t);
+	}
+	usb_write("commands: a number or name to start it, stop, list\n> ");
 }
 
 void menu_main(uintptr_t fdt, uintptr_t db_pa)
@@ -477,6 +555,11 @@ void menu_main(uintptr_t fdt, uintptr_t db_pa)
 		con_str("ANDROID", why);
 		keys_ok = 0;	/* fall through to the menu, which then waits */
 	}
+
+	const char *uwhy = usb_init();
+	usb_up = !uwhy;
+	usb_state = uwhy ? uwhy : "on: /dev/ttyACM* on the PC (type list)";
+	int was_connected = 0;
 
 	draw_all(sel, keys_ok ? 0 : "keys not readable: default only");
 	unsigned timeout = db->timeout_s;
@@ -502,10 +585,43 @@ void menu_main(uintptr_t fdt, uintptr_t db_pa)
 				shown = left;
 			}
 		}
+		/* the serial port */
+		usb_poll();
+		int conn = usb_connected();
+		if (conn && !was_connected)
+			serial_list(sel, counting, shown);
+		was_connected = conn;
+		const char *cmd = usb_line();
+		if (cmd) {
+			int e = entry_of(cmd);
+			if (counting && cmd[0] != 'l') {	/* anything but "list" stops the countdown */
+				counting = 0;
+				con_bar(ROW_HINT + 1, 0, "", GREY, BLACK);
+			}
+			if (e >= 0) {
+				sel = e;
+				draw_entries(sel);
+				usb_write("starting ");
+				usb_write(names[e]);
+				usb_write("\n");
+				status("starting...", GREY);
+				const char *why = run(sel, fdt, db_pa);
+				draw_all(sel, 0);
+				status(why, RED);
+				usb_write("failed: ");
+				usb_write(why);
+				usb_write("\n> ");
+			} else {
+				if (cmd[0] != 's' && cmd[0] != 'l')
+					usb_write("unknown command\n");
+				serial_list(sel, 0, 0);
+			}
+		}
 		if (!keys_ok) {
-			if (!counting)
-				for (;;)	/* nothing more to do without keys */
+			if (!counting && !usb_up)
+				for (;;)
 					__asm__ volatile("wfe");
+			wait_ms(20);
 			continue;
 		}
 		int now = keys_read();
@@ -528,6 +644,6 @@ void menu_main(uintptr_t fdt, uintptr_t db_pa)
 			draw_all(sel, 0);
 			status(why, RED);
 		}
-		sleep_ms(20);
+		wait_ms(20);
 	}
 }

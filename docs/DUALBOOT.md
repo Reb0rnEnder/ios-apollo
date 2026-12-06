@@ -36,3 +36,19 @@ tools/dualboot-uninstall.sh full     # back to iOS-only on userdata: DELETES And
 
 An OTA rewrites the boot partition, so the menu disappears and Android boots directly. Save the new boot image as
 `backup/dualboot/stock-boot.img` (`adb pull /dev/block/by-name/boot` from TWRP) and run `tools/dualboot-install.sh flash`.
+
+## Serial port (USB, for scripts and agents)
+
+The menu also starts a USB serial port (CDC ACM: `/dev/ttyACM*` on Linux, no driver needed;
+product name "apollo boot menu"). It shows the menu, mirrors the log lines (the hand-over
+screen's log too), and takes commands, one per line:
+
+    0-5 or a name     start that entry (android, ios, recovery, fastboot, reboot, off)
+    stop              stop the countdown
+    list              show the menu again (does not stop the countdown)
+
+`tools/menu-serial.sh [command|watch]` finds the port, sends the command and prints the answer.
+
+It only works when ABL left the USB controller powered: after `fastboot boot` (ABL's fastboot
+used it). After a normal power-on the menu shows `USB serial: off (...)` with the reason, and
+everything else works as before. The controller is halted again before Android or iOS start.
