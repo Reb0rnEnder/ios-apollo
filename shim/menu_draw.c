@@ -31,11 +31,13 @@
 #define BOX_COL		1
 #define BOX_IN		39		/* inner width in characters */
 #define ENTRY_ROW	(BOX_ROW + 2)
-#define HINT_Y		(24 + 48 * (ENTRY_ROW + 8) + 40)
+#define HINT_Y		(24 + 48 * (ENTRY_ROW + box_n + 2) + 40)	/* under the box of the last md_screen */
 #define STATUS_Y	(HINT_Y + 56)
 #define GUIDE_Y		1980
 #define USB_Y		2200
 #define LINE_H		40		/* a centred line at scale 2 (32 px) with room */
+
+static int box_n = 6;	/* entries in the box drawn last */
 
 static int len(const char *s)
 {
@@ -94,12 +96,14 @@ void md_status(const char *s, uint32_t fg)
 	center(STATUS_Y, s, fg);
 }
 
-void md_screen(const char (*names)[MD_NAME_LEN], int n, int sel, const char *keys_note, const char *usb_state)
+void md_screen(const char (*names)[MD_NAME_LEN], int n, int sel, const char *subtitle, const char *keys_note,
+	       const char *usb_state)
 {
 	con_small(0);
 	con_clear(BLACK);
+	box_n = n;
 	con_big(TITLE_Y, "apollo", TITLE_SCALE, WHITE);
-	con_big(SUB_Y, "dual boot", 3, DIM);
+	con_big(SUB_Y, subtitle, 3, DIM);
 
 	box(BOX_ROW, ENTRY_ROW + n + 1);
 	md_entries(names, n, sel);
@@ -108,7 +112,7 @@ void md_screen(const char (*names)[MD_NAME_LEN], int n, int sel, const char *key
 		center(GUIDE_Y, keys_note, RED);
 	} else {
 		center(GUIDE_Y, "Vol +/-   move the highlight        ", DIM);
-		center(GUIDE_Y + LINE_H, "Power     start the highlighted entry", DIM);
+		center(GUIDE_Y + LINE_H, "Power     select                       ", DIM);
 		center(GUIDE_Y + 2 * LINE_H, "any key   stop the countdown         ", DIM);
 	}
 	char u[72];

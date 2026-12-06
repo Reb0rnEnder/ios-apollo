@@ -382,9 +382,40 @@ static const char *name(int entry)
 	return names[entry];
 }
 
-static void draw_entries(int sel)
+/*
+ * Two screens: the main one (Android, iOS, More...) and More (Recovery, Fastboot, Reboot, Power off,
+ * Back). view/pos is what is highlighted; pick() turns it into an entry (or MORE / BACK).
+ */
+#define TOP_N	3
+#define MORE_N	(E_COUNT - 2 + 1)
+#define P_MORE	(-1)
+#define P_BACK	(-2)
+static const char top_names[TOP_N][MD_NAME_LEN] = { "Android", "iOS", "More..." };
+static const char more_names[MORE_N][MD_NAME_LEN] = { "Recovery", "Fastboot", "Reboot", "Power off", "Back" };
+static int view, pos;
+
+static int view_n(void)
 {
-	md_entries(names, E_COUNT, sel);
+	return view ? MORE_N : TOP_N;
+}
+
+static int pick(void)
+{
+	if (!view)
+		return pos < 2 ? pos : P_MORE;
+	return pos < MORE_N - 1 ? E_RECOVERY + pos : P_BACK;
+}
+
+/* highlight entry e (its screen) */
+static void show_entry(int e)
+{
+	view = e >= E_RECOVERY;
+	pos = view ? e - E_RECOVERY : e;
+}
+
+static void draw_entries(void)
+{
+	md_entries(view ? more_names : top_names, view_n(), pos);
 }
 
 static void status(const char *s, uint32_t fg)
@@ -412,9 +443,9 @@ static void countdown(int entry, unsigned s)
 static const char *usb_state;	/* set at run time: an initialised pointer would be an absolute relocation */
 static int usb_up;
 
-static void draw_all(int sel, const char *why_keys)
+static void draw_all(const char *why_keys)
 {
-	md_screen(names, E_COUNT, sel, why_keys, usb_state);
+	md_screen(view ? more_names : top_names, view_n(), pos, view ? "more" : "dual boot", why_keys, usb_state);
 }
 
 /* Restart with a reason for ABL (recovery / fastboot), as `reboot recovery|bootloader` does. */
@@ -530,6 +561,7 @@ void menu_main(uintptr_t fdt, uintptr_t db_pa)
 {
 	const struct dualboot *db = (const struct dualboot *)db_pa;
 	int sel = db->default_entry == 1 ? E_IOS : E_ANDROID;
+	show_entry(sel);
 	keys_ok = keys_init();
 	con_label = GREY;
 
@@ -544,7 +576,7 @@ void menu_main(uintptr_t fdt, uintptr_t db_pa)
 
 	/* The menu first: if the USB bring-up takes the phone down, the screen still shows how far it got. */
 	usb_state = "starting...";
-	draw_all(sel, keys_ok ? 0 : "keys not readable: default only");
+	draw_all(keys_ok ? 0 : "keys not readable: default only");
 #ifdef MENU_NO_USB
 	usb_state = "off (built without it)";
 #else
@@ -554,7 +586,7 @@ void menu_main(uintptr_t fdt, uintptr_t db_pa)
 #endif
 	int was_connected = 0;
 
-	draw_all(sel, keys_ok ? 0 : "keys not readable: default only");
+	draw_all(keys_ok ? 0 : "keys not readable: default only");
 	unsigned timeout = db->timeout_s;
 	int counting = timeout != 0;
 	uint64_t f = freq(), deadline = ticks() + f * timeout;
@@ -597,13 +629,14 @@ void menu_main(uintptr_t fdt, uintptr_t db_pa)
 			}
 			if (e >= 0) {
 				sel = e;
-				draw_entries(sel);
+				show_entry(sel);
+				draw_all(0);
 				usb_write("starting ");
 				usb_write(names[e]);
 				usb_write("\n");
 				status("starting...", GREY);
 				const char *why = run(sel, fdt, db_pa);
-				draw_all(sel, 0);
+				draw_all(0);
 				status(why, RED);
 				usb_write("failed: ");
 				usb_write(why);
@@ -629,17 +662,25 @@ void menu_main(uintptr_t fdt, uintptr_t db_pa)
 			md_hint("");
 		}
 		if (pressed & KEY_UP) {
-			sel = (sel + E_COUNT - 1) % E_COUNT;
-			draw_entries(sel);
+			pos = (pos + view_n() - 1) % view_n();
+			draw_entries();
 		} else if (pressed & KEY_DOWN) {
-			sel = (sel + 1) % E_COUNT;
-			draw_entries(sel);
+			pos = (pos + 1) % view_n();
+			draw_entries();
 		} else if (pressed & KEY_POWER) {
-			status("starting...", GREY);
-			const char *why = run(sel, fdt, db_pa);
-			/* Only failures come back: show why and let another entry be picked. */
-			draw_all(sel, 0);
-			status(why, RED);
+			int e = pick();
+			if (e == P_MORE || e == P_BACK) {
+				view = e == P_MORE;
+				pos = e == P_MORE ? 0 : TOP_N - 1;
+				draw_all(0);
+			} else {
+				sel = e;
+				status("starting...", GREY);
+				const char *why = run(sel, fdt, db_pa);
+				/* Only failures come back: show why and let another entry be picked. */
+				draw_all(0);
+				status(why, RED);
+			}
 		}
 		wait_ms(20);
 	}

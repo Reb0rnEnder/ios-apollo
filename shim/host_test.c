@@ -20,10 +20,13 @@ int main(void)
 {
 	con_fb = host_fb;
 	/* the boot menu (menu_draw.c) as menu.c draws it during a countdown */
-	static const char names[6][MD_NAME_LEN] = { "Android", "iOS", "Recovery", "Fastboot", "Reboot", "Power off" };
-	md_screen(names, 6, 0, 0, "on: /dev/ttyACM* on the PC (type list)");
+	static const char top[3][MD_NAME_LEN] = { "Android", "iOS", "More..." };
+	static const char more[5][MD_NAME_LEN] = { "Recovery", "Fastboot", "Reboot", "Power off", "Back" };
+	md_screen(top, 3, 0, "dual boot", 0, "off (built without it)");
 	md_hint("Android starts in 5 s.");
 	save("out/menu.ppm");
+	md_screen(more, 5, 4, "more", 0, "off (built without it)");
+	save("out/menu-more.ppm");
 	con_clear(RED);
 	con_str("SHIM", "sweet milestone 2");
 	con_hex("MMFR0", 0x0000000000101122ULL);
