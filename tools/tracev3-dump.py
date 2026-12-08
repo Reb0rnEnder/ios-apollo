@@ -13,7 +13,7 @@ from libraries matching REGEX. Get the files with tools/hfs-pull.py OUT /private
 
 Layout after mandiant/macos-UnifiedLogs (Apache-2.0): chunk headers, LZ4 chunksets, firehose
 preamble/entries/items. Only log entries (activity type 4) are decoded; no timestamps or process
-names (the catalog is not parsed).
+names. --proc prints the pid taken from the catalog (else the firehose process id).
 """
 import bisect, glob, os, re, struct, sys
 
@@ -249,10 +249,34 @@ def exe_string(data, off):
     return s if all(c.isprintable() or c in '\n\t' for c in s) else None
 
 
+PIDS = {}                                       # firehose first_proc_id -> pid, from catalogs
+
+
+def catalog(body):
+    sub_off, proc_off, nproc = struct.unpack('<HHH', body[:6])
+    p = 24 + proc_off
+    for _ in range(nproc):
+        if p + 40 > len(body):
+            return
+        first, _second, pid = struct.unpack('<QII', body[p + 8:p + 24])
+        nuuid = struct.unpack('<I', body[p + 36:p + 40])[0]
+        p += 44 + 16 * nuuid
+        nsub = struct.unpack('<I', body[p:p + 4])[0]
+        p += 8 + 6 * nsub
+        p += (8 - 6 * nsub % 8) % 8
+        PIDS[first] = pid
+
+
 def messages(paths):
     for path in paths:
         data = open(path, 'rb').read()
         for tag, body in chunks(data):
+            if tag == 0x600b:
+                try:
+                    catalog(body)
+                except struct.error:
+                    pass
+                continue
             if tag != 0x600d:
                 continue
             if body[:4] == b'bv41':
@@ -319,7 +343,7 @@ def main():
             continue
         line = f'{LEVELS.get(ltype, ltype)} {where}: {render(fmt, its)}'
         if show_proc:
-            line = f'[{proc:#x}] ' + line
+            line = (f'[pid {PIDS[proc]}] ' if proc in PIDS else f'[{proc:#x}] ') + line
         if grep and not grep.search(line):
             continue
         print(line)

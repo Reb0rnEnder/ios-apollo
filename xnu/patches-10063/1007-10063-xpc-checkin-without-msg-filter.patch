@@ -1,0 +1,32 @@
+diff --git a/osfmk/ipc/mach_port.c b/osfmk/ipc/mach_port.c
+index 8236961..13abb63 100644
+--- a/osfmk/ipc/mach_port.c
++++ b/osfmk/ipc/mach_port.c
+@@ -3124,7 +3124,26 @@ mach_port_is_connection_for_service(
+ 	}
+ 
+ 	if (!mach_msg_filter_at_least(MACH_MSG_FILTER_CALLBACKS_VERSION_1)) {
+-		return KERN_NOT_SUPPORTED;
++		/*
++		 * (xnu 1007, 10063 only) No Sandbox.kext registers mach message filters on this kernel, so
++		 * stock xnu answered KERN_NOT_SUPPORTED here. iOS 17 libxpc listeners (cfprefsd, configd,
++		 * runningboardd, containermanagerd, usermanagerd...) then log "Failed to verify check-in
++		 * connection port was derived from the listener connection port (kr=46)" / "Bogus check-in
++		 * attempt. Ignoring." and drop every client, which re-initializes forever
++		 * (XPC_ERROR_CONNECTION_INTERRUPTED). Without filters no port carries a sandbox label, so
++		 * answer as for an unlabelled service port: nothing to check, policy 0.
++		 */
++		ret = ipc_port_translate_receive(space, service_port_name, &service_port);
++		if (ret) {
++			return ret;
++		}
++		bool sweet_is_service = service_port->ip_service_port;
++		ip_mq_unlock(service_port);
++		if (!sweet_is_service) {
++			return KERN_INVALID_CAPABILITY;
++		}
++		*filter_policy_id = 0;
++		return KERN_SUCCESS;
+ 	}
+ 
+ 	ret = ipc_port_translate_receive(space, service_port_name, &service_port);
